@@ -54,8 +54,8 @@ Prices are `i64` with 4 implied decimals. Symbols are 8 ASCII bytes, right-padde
 
    The client drops any report at or below a `(shard, offset)` it has already seen.
 3. **Watermarks:** about once a second the gateway sends `Watermark(shard, offset)` for every shard, always after that session's reports up to that offset. The client advances its vector from them too, so a quiet session still resumes from a recent offset. Watermarks are only sent once the session is live, so the first watermark per shard also means "replay finished".
-4. **Resend after reconnect:** the client resends every order without a response, in original order, with the same clOrdId. Copies that already reached the log come back as `DuplicateIgnored`, and their real outcome arrives through the replay. (Replayer support for this arrives in Week 3.)
-5. **Busy:** retry with a **new** clOrdId and record the link. Reusing the old one would be ignored as a duplicate.
+4. **Resend after reconnect:** the client resends every order without a response, in original order, with the same clOrdId. Copies that already reached the log come back as `DuplicateIgnored`, and their real outcome arrives through the replay. The replayer's client waits for the first watermark on every shard (replay finished) before resending, which keeps the duplicates few.
+5. **Busy:** retry with a **new** clOrdId and record the link. Reusing the old one would be ignored as a duplicate. The replayer keeps an alias from the old clOrdId to the new one, so later cancels and replaces that reference the old id are rewritten before sending.
 6. **Heartbeats:** the client sends one at least every second. The gateway sends one after 1 s without writes, and closes the connection after 3 s with no inbound bytes.
 7. **One connection per session:** a second logon for a connected session gets `LogonRejected(1)`.
 

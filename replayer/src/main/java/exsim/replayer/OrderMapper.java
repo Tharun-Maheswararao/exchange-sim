@@ -78,7 +78,8 @@ final class OrderMapper {
         return 1 + (restingAccount - 1 + step) % accounts;
     }
 
-    private long nextCl(long session) {
+    /** Next clOrdId for a session; also used for Busy retries, so ids stay strictly increasing. */
+    long nextCl(long session) {
         return ++nextClOrdId[(int) session];
     }
 

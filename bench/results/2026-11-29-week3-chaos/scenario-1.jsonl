@@ -1,0 +1,10 @@
+{"scenario":"1","run":1,"shard":0,"victim":"engine-0a","variant":"sigkill-restart","faultDelaySec":22,"failoverMs":3059,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":2,"shard":1,"victim":"engine-1b","variant":"sigkill-restart","faultDelaySec":14,"failoverMs":3488,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":3,"shard":0,"victim":"engine-0b","variant":"sigkill-restart","faultDelaySec":32,"failoverMs":3815,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":4,"shard":1,"victim":"engine-1a","variant":"sigkill-restart","faultDelaySec":24,"failoverMs":2664,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":5,"shard":0,"victim":"engine-0b","variant":"sigkill-restart","faultDelaySec":38,"failoverMs":4534,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":6,"shard":0,"victim":"engine-0b","variant":"sigkill-restart","faultDelaySec":25,"failoverMs":3104,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":7,"shard":0,"victim":"engine-0a","variant":"sigkill-restart","faultDelaySec":28,"failoverMs":2736,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":8,"shard":1,"victim":"engine-1a","variant":"sigkill-restart","faultDelaySec":21,"failoverMs":3449,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":9,"shard":1,"victim":"engine-1a","variant":"sigkill-restart","faultDelaySec":42,"failoverMs":3409,"noResponse":0,"verify":"pass"}
+{"scenario":"1","run":10,"shard":0,"victim":"engine-0b","variant":"sigkill-restart","faultDelaySec":36,"failoverMs":3523,"noResponse":0,"verify":"pass"}

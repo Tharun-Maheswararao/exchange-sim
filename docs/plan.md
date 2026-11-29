@@ -651,17 +651,17 @@ The rest of the plan depends on these documents, so this week is required.
 
 ### Week 3 · Jan 1 – 7 · Replication, fencing and failover
 
-- [ ] risk-lib: checks, exposure counted at send time, positions from fills; gateway reads `risk-limits` (seeded by a script for now)
-- [ ] engine-node standby: output buffer, `publishedUpTo`, discard-at-apply, checkpoint comparison, divergence metric, bounded buffer
-- [ ] Postgres `LeaderElector` using database time
-- [ ] Producer rules (5.1) and promotion protocol (5.3), with the four boundary unit tests
-- [ ] Eligibility threshold; fenced zombie rejoining as standby
-- [ ] Replayer v2: full mapping (C, X, U), reconnect and resend, `Busy` retry with a new clOrdId
-- [ ] Verifier v1: checks 1, 2, 3, 5, 6, 8, 10
-- [ ] Chaos harness with reset; `chaos.pauseBeforeCommit` test hook
-- [ ] Basic Prometheus metrics (you'll need them to debug failovers)
+- [ ] risk-lib: checks, exposure counted at send time, positions from fills; gateway reads `risk-limits` (seeded by a script for now) *(moved to Week 4, with the risk service)*
+- [x] engine-node standby: output buffer, `publishedUpTo`, discard-at-apply, checkpoint comparison, divergence metric, bounded buffer
+- [x] Postgres `LeaderElector` using database time
+- [x] Producer rules (5.1) and promotion protocol (5.3), with the four boundary unit tests
+- [x] Eligibility threshold; fenced zombie rejoining as standby
+- [x] Replayer v2: full mapping (C, X, U), reconnect and resend, `Busy` retry with a new clOrdId *(C, X and U landed in Week 2)*
+- [x] Verifier v1: checks 1, 2, 3, 5, 6, 8, 10
+- [x] Chaos harness with reset; `chaos.pauseBeforeCommit` test hook *(implemented as a file the engine checks: /tmp/pause-before-commit)*
+- [x] Basic Prometheus metrics (you'll need them to debug failovers) *(engine nodes expose /metrics and Prometheus scrapes them; gateway metrics in Week 4)*
 
-**Exit:** scenarios 1, 2 and 10 pass 10/10 on Compose.
+**Exit:** scenarios 1, 2 and 10 pass 10/10 on Compose. **Met on 29 Nov: 10/10 each** (`bench/results/2026-11-29-week3-chaos/`).
 
 ### Week 4 · Jan 8 – 14 · Recovery, services and the full chaos suite
 

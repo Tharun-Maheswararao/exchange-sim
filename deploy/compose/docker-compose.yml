@@ -1,5 +1,5 @@
-# Local stack: three KRaft brokers, one engine per shard (primary only until Week 3),
-# and the gateway. Build the service distributions first:
+# Local stack: three KRaft brokers, a primary and a hot standby per shard, the
+# gateway, and Postgres for engine leases. Build the service distributions first:
 #
 #   ./gradlew installDist
 #   docker compose -f deploy/compose/docker-compose.yml up -d --build
@@ -34,6 +34,23 @@ x-java-service: &java-service
   depends_on:
     topics-init:
       condition: service_completed_successfully
+
+x-engine-env: &engine-env
+  BOOTSTRAP: "kafka1:9092,kafka2:9092,kafka3:9092"
+  PG_URL: "jdbc:postgresql://postgres:5432/exsim"
+  LEASE_TTL_MS: ${LEASE_TTL_MS:-3000}
+  BATCH_MAX_RECORDS: ${BATCH_MAX_RECORDS:-2048}
+  JAVA_OPTS: "-Xmx512m -XX:+UseZGC"
+
+# Engines are not restarted automatically: chaos tests control their lifecycle.
+x-engine: &engine
+  image: exsim/engine-node:dev
+  restart: "no"
+  depends_on:
+    topics-init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
 
 services:
   kafka1:
@@ -77,28 +94,35 @@ services:
     volumes:
       - ./create-topics.sh:/init/create-topics.sh:ro
 
-  engine-0:
-    <<: *java-service
+  # Two nodes per shard. Both boot as standby; the Postgres lease picks the primary and
+  # Kafka producer fencing makes sure only the newest one can commit. Status and metrics
+  # are on host ports 9101-9104 (/status, /metrics).
+  engine-0a:
+    <<: *engine
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
       args: {SERVICE: engine-node}
-    image: exsim/engine-node:dev
-    environment:
-      SHARD: "0"
-      BOOTSTRAP: *bootstrap
-      BATCH_MAX_RECORDS: ${BATCH_MAX_RECORDS:-2048}
-      JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+    environment: {<<: *engine-env, SHARD: "0", NODE_NAME: engine-0a}
+    ports: ["9101:9100"]
 
-  engine-1:
-    <<: *java-service
-    image: exsim/engine-node:dev # built by engine-0
+  engine-0b:
+    <<: *engine
+    pull_policy: never # image built by engine-0a
+    environment: {<<: *engine-env, SHARD: "0", NODE_NAME: engine-0b}
+    ports: ["9102:9100"]
+
+  engine-1a:
+    <<: *engine
     pull_policy: never
-    environment:
-      SHARD: "1"
-      BOOTSTRAP: *bootstrap
-      BATCH_MAX_RECORDS: ${BATCH_MAX_RECORDS:-2048}
-      JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+    environment: {<<: *engine-env, SHARD: "1", NODE_NAME: engine-1a}
+    ports: ["9103:9100"]
+
+  engine-1b:
+    <<: *engine
+    pull_policy: never
+    environment: {<<: *engine-env, SHARD: "1", NODE_NAME: engine-1b}
+    ports: ["9104:9100"]
 
   gateway:
     <<: *java-service
@@ -121,6 +145,13 @@ services:
       POSTGRES_USER: exsim
       POSTGRES_PASSWORD: exsim-dev-only
     ports: ["5432:5432"]
+    volumes:
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "exsim", "-d", "exsim"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
   # Snapshot storage: a local volume in development. An S3-compatible store is chosen
   # in Week 4 (MinIO no longer publishes container images).

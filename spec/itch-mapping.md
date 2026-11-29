@@ -1,6 +1,6 @@
 # ITCH to client orders
 
-**Status:** implemented in Week 2 (`replayer` module; `OrderMapper`, `ItchReader`). Input: one Nasdaq TotalView-ITCH 5.0 day file. Reconnect-and-resend and `Busy` retries arrive in Week 3.
+**Status:** implemented in Week 2 (`replayer` module; `OrderMapper`, `ItchReader`). Input: one Nasdaq TotalView-ITCH 5.0 day file. Week 3 added reconnect-and-resend and `Busy` retries (`Client`).
 
 ## 1. Message mapping
 
@@ -43,6 +43,7 @@ The replayed book will drift from Nasdaq's: hidden liquidity (P messages) is ski
 - **Modes:** ITCH-paced today. A constant-rate mode for throughput sweeps arrives with the benchmarks.
 - **Sent log** (`sent.csv`): `session, clOrdId, intendedNs, actualNs, paced`.
 - **Response log** (`responses.csv`): `session, clOrdId, type, shard, offset, latencyNs`.
+- **Report log** (`reports.csv`): `session, shard, offset` for every exec report a client accepted. Verifier check 8 uses it.
 - **Per-session report counts** (`reports-per-session.csv`): used by `replayer resume-check`.
 
 ## 6. Symbol selection

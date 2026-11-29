@@ -152,15 +152,6 @@ public final class Replayer {
 
     // ---- replay ----------------------------------------------------------------------
 
-    private static long clOrdIdOf(Wire m) {
-        return switch (m) {
-            case Wire.NewOrderMsg n -> n.clOrdId();
-            case Wire.CancelMsg c -> c.clOrdId();
-            case Wire.ReplaceMsg r -> r.clOrdId();
-            default -> throw new IllegalArgumentException("not an order message: " + m);
-        };
-    }
-
     private static void waitUntil(long deadline) {
         while (true) {
             long left = deadline - System.nanoTime();
@@ -194,11 +185,7 @@ public final class Replayer {
         Thread heartbeats = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 for (int s = 1; s <= accounts; s++) {
-                    try {
-                        clients[s].send(new Wire.Heartbeat(), true);
-                    } catch (IOException e) {
-                        stats.count("heartbeat-error");
-                    }
+                    clients[s].heartbeat();
                 }
                 LockSupport.parkNanos(1_000_000_000L);
             }
@@ -233,11 +220,14 @@ public final class Replayer {
                     }
                     waitUntil(intended);
                     Client c = clients[(int) p.sessionId()];
-                    long cl = clOrdIdOf(p.message());
-                    c.pending.put(cl, paced ? intended : -1L);
-                    long actual = System.nanoTime();
+                    long cl = Client.clOrdIdOf(p.message());
                     try {
-                        c.send(p.message(), true);
+                        for (long[] retry : c.drainBusyRetries(() -> mapper.nextCl(c.sessionId))) {
+                            sent.write(c.sessionId + "," + retry[1] + ",-1," + System.nanoTime() + ",retry-of-"
+                                    + retry[0] + "\n");
+                        }
+                        long actual = System.nanoTime();
+                        c.sendOrder(p.message(), cl, paced ? intended : -1L);
                         sent.write(p.sessionId() + "," + cl + "," + intended + "," + actual + "," + paced + "\n");
                     } catch (IOException e) {
                         failure[0] = e;
@@ -252,12 +242,19 @@ public final class Replayer {
         }
         long sendSeconds = (System.nanoTime() - t0) / 1_000_000_000L;
 
-        long waitDeadline = System.nanoTime() + 60_000_000_000L;
+        long waitDeadline = System.nanoTime() + 120_000_000_000L;
         long outstanding;
         do {
             outstanding = 0;
             for (int s = 1; s <= accounts; s++) {
-                outstanding += clients[s].pending.size();
+                Client c = clients[s];
+                try {
+                    c.ensureConnected();
+                    c.drainBusyRetries(() -> mapper.nextCl(c.sessionId));
+                } catch (IOException e) {
+                    stats.count("drain-error");
+                }
+                outstanding += c.pendingCount();
             }
             if (outstanding > 0) {
                 LockSupport.parkNanos(100_000_000L);

@@ -24,6 +24,17 @@ for _ in $(seq 1 120); do
   fi
   sleep 1
 done
+echo "waiting for a primary on every shard..."
+for _ in $(seq 1 120); do
+  primaries=0
+  for port in 9101 9102 9103 9104; do
+    if curl -s --max-time 1 "localhost:$port/status" | grep -q '"role":"PRIMARY"'; then
+      primaries=$((primaries + 1))
+    fi
+  done
+  [ "$primaries" -ge 2 ] && break
+  sleep 1
+done
 mkdir -p "$OUT"
 replayer/build/install/replayer/bin/replayer replay --itch "$ITCH" --out "$OUT" "$@"
-"${COMPOSE[@]}" logs --no-log-prefix engine-0 engine-1 > "$OUT/engines.log" 2>&1
+"${COMPOSE[@]}" logs engine-0a engine-0b engine-1a engine-1b > "$OUT/engines.log" 2>&1

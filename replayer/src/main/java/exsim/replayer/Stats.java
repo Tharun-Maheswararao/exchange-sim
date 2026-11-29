@@ -24,9 +24,22 @@ final class Stats implements AutoCloseable {
     private long[] latencies = new long[1 << 16];
     private int latencyCount;
 
+    private final BufferedWriter reportLog;
+
     Stats(Path outDir) throws IOException {
         responses = Files.newBufferedWriter(outDir.resolve("responses.csv"));
         responses.write("session,clOrdId,type,shard,offset,latencyNs\n");
+        reportLog = Files.newBufferedWriter(outDir.resolve("reports.csv"));
+        reportLog.write("session,shard,offset\n");
+    }
+
+    /** Every exec report a client accepted (after dropping repeats); used by verifier check 8. */
+    synchronized void report(long session, int shard, long offset) {
+        try {
+            reportLog.write(session + "," + shard + "," + offset + "\n");
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     void count(String key) {
@@ -99,5 +112,6 @@ final class Stats implements AutoCloseable {
     @Override
     public synchronized void close() throws IOException {
         responses.close();
+        reportLog.close();
     }
 }

@@ -1,22 +1,26 @@
 package exsim.node;
 
+import exsim.protocol.ExecRecord;
 import exsim.protocol.Topics;
+import java.net.InetAddress;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
-import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -25,35 +29,105 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Engine process for one shard, primary role only (Week 2). Consumes its {@code orders}
- * partition and publishes outputs plus a chain checkpoint and the consumed offset in one
- * Kafka transaction per batch.
+ * Engine process for one shard. Every node boots as STANDBY and runs one single-threaded
+ * loop (plan section 5):
  *
- * <p>Restart recovery without snapshots: rebuild state by replaying the partition from the
- * beginning, discarding outputs below the committed offset C (already published), then
- * continue from C. Failover and fencing rules arrive in Week 3.
+ * <ul>
+ *   <li><b>Standby:</b> applies every {@code orders} record, buffers outputs above what the
+ *       primary has published, trims the buffer from committed {@code exec-reports}, compares
+ *       every chain checkpoint with its own chain, and stands for election when caught up.</li>
+ *   <li><b>Primary:</b> publishes each batch's outputs, a checkpoint and the consumed offset in
+ *       one transaction, renewing its lease as it goes.</li>
+ * </ul>
+ *
+ * <p>Producer rules: only the lease holder creates the transactional producer; every
+ * acquisition runs the full promotion protocol; a fenced or failed publish closes the
+ * producer and drops to STANDBY with the unpublished outputs moved to the buffer. The
+ * engine's state stays valid throughout (it is deterministic), so no reload is needed.
  */
 public final class EngineNode {
     private static final Logger log = LoggerFactory.getLogger(EngineNode.class);
 
+    enum Role { STANDBY, PRIMARY }
+
+    // Configuration
     private final int shard;
+    private final String nodeId;
     private final String bootstrap;
     private final int batchMaxRecords;
     private final Duration pollTimeout;
-    private final AtomicBoolean running = new AtomicBoolean(true);
+    private final long leaseTtlMillis;
+    private final long maxLagToElect;
+    private final int retryBackoffMs;
+    private final Path chaosDir;
+    private final LeaderElector elector;
 
-    EngineNode(int shard, String bootstrap, int batchMaxRecords, int batchMaxMillis) {
+    // Kafka
+    private final TopicPartition ordersTp;
+    private final TopicPartition execTp;
+    private KafkaConsumer<byte[], byte[]> orders;
+    private KafkaConsumer<byte[], byte[]> watcher;
+    private Publisher publisher;
+    private final ConsumerGroupMetadata group;
+
+    // State (main thread only)
+    private final ShardProcessor processor;
+    private final StandbyBuffer buffer;
+    private final ArrayDeque<ExecRecord.Checkpoint> pendingCheckpoints = new ArrayDeque<>();
+    private Role role = Role.STANDBY;
+    private long publishedUpTo = -1;
+    private long resumeAt;
+    private boolean ordersPaused;
+    private long nextLeaseAttempt;
+    private long divergence;
+    private long verified;
+    private long unverifiable;
+    private long promotions;
+    private long stepDowns;
+    private long fenced;
+    private long lastPromotionEpochMs;
+    private long txnCount;
+    private long txnNanos;
+
+    private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicReference<Status> status = new AtomicReference<>();
+
+    EngineNode(int shard, String nodeId, String bootstrap, int batchMaxRecords, int pollMillis, long leaseTtlMillis,
+               long maxLagToElect, int bufferCapacity, int retryBackoffMs, Path chaosDir, LeaderElector elector) {
         this.shard = shard;
+        this.nodeId = nodeId;
         this.bootstrap = bootstrap;
         this.batchMaxRecords = batchMaxRecords;
-        this.pollTimeout = Duration.ofMillis(batchMaxMillis);
+        this.pollTimeout = Duration.ofMillis(pollMillis);
+        this.leaseTtlMillis = leaseTtlMillis;
+        this.maxLagToElect = maxLagToElect;
+        this.retryBackoffMs = retryBackoffMs;
+        this.chaosDir = chaosDir;
+        this.elector = elector;
+        this.ordersTp = new TopicPartition(Topics.ORDERS, shard);
+        this.execTp = new TopicPartition(Topics.EXEC_REPORTS, shard);
+        this.group = new ConsumerGroupMetadata(groupId());
+        this.processor = new ShardProcessor(shard);
+        this.buffer = new StandbyBuffer(bufferCapacity);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         int shard = Integer.parseInt(env("SHARD", "0"));
-        EngineNode node = new EngineNode(shard, env("BOOTSTRAP", "localhost:19092"),
-                Integer.parseInt(env("BATCH_MAX_RECORDS", "256")), Integer.parseInt(env("BATCH_MAX_MS", "2")));
-        node.run();
+        String host = env("NODE_NAME", InetAddress.getLocalHost().getHostName());
+        String nodeId = host + "-" + UUID.randomUUID().toString().substring(0, 8);
+        long ttl = Long.parseLong(env("LEASE_TTL_MS", "3000"));
+        LeaderElector elector = new PostgresLeaderElector(env("PG_URL", "jdbc:postgresql://localhost:5432/exsim"),
+                env("PG_USER", "exsim"), env("PG_PASSWORD", "exsim-dev-only"), shard, nodeId, ttl);
+        EngineNode node = new EngineNode(shard, nodeId, env("BOOTSTRAP", "localhost:19092"),
+                Integer.parseInt(env("BATCH_MAX_RECORDS", "2048")), Integer.parseInt(env("POLL_MS", "2")), ttl,
+                Long.parseLong(env("MAX_LAG_TO_ELECT", "10000")), Integer.parseInt(env("BUFFER_CAPACITY", "200000")),
+                Integer.parseInt(env("RETRY_BACKOFF_MS", "5")), Path.of(env("CHAOS_DIR", "/tmp")), elector);
+        StatusServer server = new StatusServer(Integer.parseInt(env("STATUS_PORT", "9100")), node.status);
+        try {
+            node.run();
+        } finally {
+            server.close();
+        }
     }
 
     static String env(String name, String fallback) {
@@ -65,114 +139,281 @@ public final class EngineNode {
         return "engine-shard-" + shard;
     }
 
+    // ---- Main loop ---------------------------------------------------------------------
+
     void run() {
-        TopicPartition tp = new TopicPartition(Topics.ORDERS, shard);
-        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerProps());
-             KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(producerProps())) {
-            Thread main = Thread.currentThread();
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                running.set(false);
-                consumer.wakeup();
-                try {
-                    main.join(5_000);
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-            }));
+        orders = new KafkaConsumer<>(consumerProps(true));
+        watcher = new KafkaConsumer<>(consumerProps(false));
+        Thread main = Thread.currentThread();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            running.set(false);
+            orders.wakeup();
+            try {
+                main.join(5_000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        try {
+            orders.assign(List.of(ordersTp));
+            watcher.assign(List.of(execTp));
+            watcher.seekToEnd(List.of(execTp));
+            publishedUpTo = committedOffset() - 1;
+            orders.seekToBeginning(List.of(ordersTp));
+            log.info("node {} for shard {} starting as STANDBY; published up to {}", nodeId, shard, publishedUpTo);
 
-            producer.initTransactions(); // fences any earlier producer for this shard
-            consumer.assign(List.of(tp));
-            OffsetAndMetadata committed = consumer.committed(Set.of(tp)).get(tp);
-            long resumeAt = committed == null ? 0 : committed.offset();
-            consumer.seekToBeginning(List.of(tp));
-            log.info("shard {} starting: committed offset {}, rebuilding state from the beginning", shard, resumeAt);
-
-            ShardProcessor processor = new ShardProcessor(shard);
-            ConsumerGroupMetadata group = new ConsumerGroupMetadata(groupId());
-            long processed = 0;
-            long replayed = 0;
+            long lastStatus = 0;
             long lastLog = System.nanoTime();
-            List<ConsumerRecord<byte[], byte[]>> batch = new ArrayList<>(batchMaxRecords);
-
             while (running.get()) {
-                ConsumerRecords<byte[], byte[]> records;
-                try {
-                    records = consumer.poll(pollTimeout);
-                } catch (WakeupException e) {
-                    break;
+                pollOrders();
+                pollWatcher();
+                verifyCheckpoints();
+                if (role == Role.STANDBY) {
+                    buffer.trimTo(publishedUpTo);
+                    flowControl();
+                    maybeStandForElection();
+                } else {
+                    maintainLease();
                 }
-                for (ConsumerRecord<byte[], byte[]> rec : records.records(tp)) {
-                    if (rec.offset() < resumeAt) {
-                        processor.replay(rec);
-                        replayed++;
-                        continue;
-                    }
-                    batch.add(rec);
-                    if (batch.size() == batchMaxRecords) {
-                        publish(producer, processor, batch, tp, group);
-                        processed += batch.size();
-                        batch.clear();
-                    }
+                long now = System.nanoTime();
+                if (now - lastStatus > 1_000_000_000L) {
+                    publishStatus();
+                    lastStatus = now;
                 }
-                if (!batch.isEmpty()) {
-                    publish(producer, processor, batch, tp, group);
-                    processed += batch.size();
-                    batch.clear();
-                }
-                if (System.nanoTime() - lastLog > 5_000_000_000L) {
-                    long txns = txnCount - lastTxnCount;
-                    log.info("shard {}: processed {}, replayed {}, last offset {}, chain {}; last 5 s: {} txns, "
-                                    + "avg batch {}, avg commit {} ms", shard, processed, replayed,
-                            processor.engine().lastOffset(), Long.toHexString(processor.engine().chainValue()), txns,
-                            txns == 0 ? 0 : (txnRecords - lastTxnRecords) / txns,
-                            txns == 0 ? 0 : String.format("%.1f", (txnNanos - lastTxnNanos) / 1e6 / txns));
-                    lastTxnCount = txnCount;
-                    lastTxnRecords = txnRecords;
-                    lastTxnNanos = txnNanos;
-                    lastLog = System.nanoTime();
+                if (now - lastLog > 10_000_000_000L) {
+                    log.info("{} shard {}: last offset {}, published up to {}, buffer {}, verified {}, divergence {}",
+                            role, shard, processor.engine().lastOffset(), publishedUpTo, buffer.size(), verified,
+                            divergence);
+                    lastLog = now;
                 }
             }
-            log.info("shard {} stopping: processed {}, last offset {}, chain {}", shard, processed,
-                    processor.engine().lastOffset(), Long.toHexString(processor.engine().chainValue()));
+        } catch (WakeupException e) {
+            // shutting down
+        } finally {
+            if (role == Role.PRIMARY) {
+                elector.release();
+            }
+            if (publisher != null) {
+                publisher.close();
+            }
+            orders.close();
+            watcher.close();
+            elector.close();
+            log.info("node {} stopped as {} at offset {}", nodeId, role, processor.engine().lastOffset());
         }
     }
 
-    private void publish(KafkaProducer<byte[], byte[]> producer, ShardProcessor processor,
-                         List<ConsumerRecord<byte[], byte[]>> batch, TopicPartition tp, ConsumerGroupMetadata group) {
-        List<ProducerRecord<byte[], byte[]>> out = processor.process(batch);
-        long next = batch.get(batch.size() - 1).offset() + 1;
-        // Any failure here is fatal in Week 2: the process exits, restarts, and recovers from
-        // the committed offset. An aborted or fenced transaction is never visible to
-        // read_committed consumers.
+    private void pollOrders() {
+        List<ShardProcessor.Entry> batch = new ArrayList<>();
+        for (ConsumerRecord<byte[], byte[]> rec : orders.poll(pollTimeout).records(ordersTp)) {
+            if (role == Role.PRIMARY) {
+                if (rec.offset() < resumeAt) {
+                    processor.replay(rec); // catching up to C after promotion: already published
+                    continue;
+                }
+                batch.add(processor.apply(rec));
+                if (batch.size() == batchMaxRecords) {
+                    publishBatch(batch);
+                    batch = new ArrayList<>();
+                }
+            } else if (rec.offset() <= publishedUpTo) {
+                processor.replay(rec); // discard at apply time: already published
+            } else {
+                buffer.add(processor.apply(rec));
+            }
+        }
+        if (!batch.isEmpty()) {
+            if (role == Role.PRIMARY) {
+                publishBatch(batch);
+            } else {
+                batch.forEach(buffer::add);
+            }
+        }
+    }
+
+    private void pollWatcher() {
+        for (ConsumerRecord<byte[], byte[]> rec : watcher.poll(Duration.ZERO)) {
+            ExecRecord er = ExecRecord.decode(rec.value());
+            publishedUpTo = Math.max(publishedUpTo, er.srcOffset());
+            if (er instanceof ExecRecord.Checkpoint cp) {
+                pendingCheckpoints.addLast(cp);
+            }
+        }
+    }
+
+    /** Live primary-versus-standby comparison (plan 5.4). */
+    private void verifyCheckpoints() {
+        long applied = processor.engine().lastOffset();
+        while (!pendingCheckpoints.isEmpty() && pendingCheckpoints.peekFirst().srcOffset() <= applied) {
+            ExecRecord.Checkpoint cp = pendingCheckpoints.pollFirst();
+            Long mine = processor.history().get(cp.srcOffset());
+            if (mine == null) {
+                unverifiable++;
+            } else if (mine != cp.chain()) {
+                divergence++;
+                log.error("HASH DIVERGENCE at offset {}: published {} vs ours {}", cp.srcOffset(),
+                        Long.toHexString(cp.chain()), Long.toHexString(mine));
+            } else {
+                verified++;
+            }
+        }
+    }
+
+    private void flowControl() {
+        if (!ordersPaused && buffer.full()) {
+            orders.pause(List.of(ordersTp));
+            ordersPaused = true;
+            log.warn("standby buffer full ({} entries): pausing orders consumption", buffer.size());
+        } else if (ordersPaused && buffer.belowHalf()) {
+            orders.resume(List.of(ordersTp));
+            ordersPaused = false;
+        }
+    }
+
+    // ---- Election, promotion, step-down -----------------------------------------------
+
+    private void maybeStandForElection() {
+        long now = System.nanoTime();
+        if (now < nextLeaseAttempt) {
+            return;
+        }
+        nextLeaseAttempt = now + leaseTtlMillis * 1_000_000L / 3;
+        OptionalLong lag = orders.currentLag(ordersTp);
+        boolean caughtUp = lag.isPresent() && lag.getAsLong() <= maxLagToElect;
+        // A full buffer means nobody is publishing; waiting to catch up would deadlock.
+        if (!caughtUp && !buffer.full()) {
+            return; // far behind: winning now would stall the shard
+        }
+        if (elector.tryAcquire()) {
+            promote();
+        }
+    }
+
+    private void maintainLease() {
+        long now = System.nanoTime();
+        if (now >= nextLeaseAttempt) {
+            nextLeaseAttempt = now + leaseTtlMillis * 1_000_000L / 3;
+            if (!elector.tryAcquire() && !elector.held()) {
+                stepDown("lease lost", List.of());
+                return;
+            }
+        }
+        if (!elector.held() && !elector.tryAcquire()) {
+            stepDown("lease expired", List.of());
+        }
+    }
+
+    /** Promotion protocol, plan section 5.3. */
+    private void promote() {
+        Publisher p = new Publisher(producerProps(), ordersTp, group, chaosDir);
+        long committed;
+        try {
+            p.init(); // step 2: fence every older producer, abort its open transaction
+            committed = committedOffset(); // step 3: C = next offset to process
+        } catch (KafkaException e) {
+            log.warn("promotion aborted: {}", e.toString());
+            p.close();
+            return;
+        }
+        long lastApplied = processor.engine().lastOffset(); // X
+        Promotion.Plan plan = Promotion.plan(committed, lastApplied, buffer.snapshot());
+        publisher = p;
+        role = Role.PRIMARY;
+        resumeAt = plan.resumeAt();
+        if (ordersPaused) { // a full standby buffer paused consumption; the primary must consume
+            orders.resume(List.of(ordersTp));
+            ordersPaused = false;
+        }
+        // Step 4: outputs for C..X from the buffer, in batch-sized transactions.
+        List<ShardProcessor.Entry> toPublish = plan.toPublish();
+        for (int i = 0; i < toPublish.size(); i += batchMaxRecords) {
+            publishBatch(toPublish.subList(i, Math.min(toPublish.size(), i + batchMaxRecords)));
+            if (role != Role.PRIMARY) {
+                return;
+            }
+        }
+        buffer.clear();
+        promotions++;
+        lastPromotionEpochMs = System.currentTimeMillis();
+        log.info("PROMOTED to PRIMARY: committed C={}, applied X={}, published {} buffered entries, resume at {}",
+                committed, lastApplied, plan.toPublish().size(), resumeAt);
+    }
+
+    private void publishBatch(List<ShardProcessor.Entry> entries) {
+        // A long promotion or transaction can outlast the lease's local validity: renew before
+        // giving up. Safe either way: if another node holds the lease, renewal fails, and if a
+        // newer producer exists, Kafka fences this one.
+        if (!elector.held() && !elector.tryAcquire()) {
+            stepDown("lease expired before publish", entries);
+            return;
+        }
+        ShardProcessor.Entry last = entries.get(entries.size() - 1);
         long t0 = System.nanoTime();
-        producer.beginTransaction();
-        for (ProducerRecord<byte[], byte[]> r : out) {
-            producer.send(r);
+        try {
+            publisher.publish(entries, processor.checkpoint(last.srcOffset(), last.chain()), last.srcOffset() + 1);
+            txnNanos += System.nanoTime() - t0;
+            txnCount++;
+        } catch (KafkaException e) {
+            boolean wasFenced = Publisher.isFenced(e);
+            if (wasFenced) {
+                fenced++;
+            }
+            stepDown(wasFenced ? "FENCED by a newer primary" : "publish failed: " + e, entries);
         }
-        producer.sendOffsetsToTransaction(Map.of(tp, new OffsetAndMetadata(next)), group);
-        producer.commitTransaction();
-        txnNanos += System.nanoTime() - t0;
-        txnCount++;
-        txnRecords += batch.size();
     }
 
-    // Transaction timing for the progress log (main thread only).
-    private long txnCount;
-    private long txnRecords;
-    private long txnNanos;
-    private long lastTxnCount;
-    private long lastTxnRecords;
-    private long lastTxnNanos;
+    private void stepDown(String reason, List<ShardProcessor.Entry> unpublished) {
+        log.warn("stepping down to STANDBY: {}", reason);
+        if (publisher != null) {
+            publisher.close();
+            publisher = null;
+        }
+        role = Role.STANDBY;
+        stepDowns++;
+        for (ShardProcessor.Entry e : unpublished) {
+            if (e.srcOffset() > buffer.lastOffset()) {
+                buffer.add(e);
+            }
+        }
+        try {
+            publishedUpTo = Math.max(publishedUpTo, committedOffset() - 1);
+        } catch (KafkaException e) {
+            log.warn("could not refresh committed offset: {}", e.toString());
+        }
+        nextLeaseAttempt = System.nanoTime() + leaseTtlMillis * 1_000_000L / 3;
+    }
 
-    private Properties consumerProps() {
+    private long committedOffset() {
+        OffsetAndMetadata c = orders.committed(Set.of(ordersTp)).get(ordersTp);
+        return c == null ? 0 : c.offset();
+    }
+
+    // ---- Status ------------------------------------------------------------------------
+
+    private void publishStatus() {
+        OptionalLong lag = orders.currentLag(ordersTp);
+        status.set(new Status(shard, nodeId, role.name(), elector.held(), processor.engine().lastOffset(),
+                processor.engine().chainValue(), processor.engine().stateDigest(), publishedUpTo,
+                lag.isPresent() ? lag.getAsLong() : -1, buffer.size(), divergence, verified, unverifiable, promotions,
+                stepDowns, fenced, lastPromotionEpochMs, txnCount, txnCount == 0 ? 0 : txnNanos / 1e6 / txnCount));
+    }
+
+    // ---- Kafka configuration -------------------------------------------------------------
+
+    private Properties consumerProps(boolean ordersConsumer) {
         Properties p = new Properties();
         p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-        p.put(ConsumerConfig.GROUP_ID_CONFIG, groupId());
+        if (ordersConsumer) {
+            // Same group as every node of this shard; nodes only assign(), never subscribe(),
+            // so there is no rebalance. The group just holds the committed offset.
+            p.put(ConsumerConfig.GROUP_ID_CONFIG, groupId());
+            p.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, Integer.toString(Math.max(batchMaxRecords, 500)));
+        }
         p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         p.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
         p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        p.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, Integer.toString(Math.max(batchMaxRecords, 500)));
         p.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, "5");
+        p.put(ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "10000");
         p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         return p;
@@ -187,10 +428,11 @@ public final class EngineNode {
         p.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, "5");
         p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
         p.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, "10000");
+        p.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "10000");
         // Back-to-back transactions: the next transaction's first request often meets
         // CONCURRENT_TRANSACTIONS while the previous commit's markers are still being
         // written. With the 100 ms default backoff that capped each shard near 8 commits/s.
-        p.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, Integer.toString(Integer.parseInt(env("RETRY_BACKOFF_MS", "5"))));
+        p.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, Integer.toString(retryBackoffMs));
         p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         return p;

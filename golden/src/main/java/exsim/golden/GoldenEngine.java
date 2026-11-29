@@ -37,12 +37,19 @@ import exsim.core.state.StateView;
 import exsim.core.state.SymbolView;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Reference engine, written from {@code spec/matching.md} with flat lists and linear
- * scans. It shares no matching logic with {@code MatchingEngine}: only the data types
- * and the canonical encoders are common. Slow on purpose; clarity over speed.
+ * Reference engine, written from {@code spec/matching.md} with flat per-symbol lists and
+ * linear scans. It shares no matching logic with {@code MatchingEngine}: only the data
+ * types and the canonical encoders are common. Slow on purpose; clarity over speed.
+ *
+ * <p>Two plain indexes keep it usable on ITCH-sized books: resting orders are grouped by
+ * symbol (best price is still a linear scan of that symbol's list), and live orders can be
+ * looked up by (session, clOrdId). No sorted structures: ordering always comes from the
+ * spec comparator.
  */
 public final class GoldenEngine implements Engine {
 
@@ -65,6 +72,7 @@ public final class GoldenEngine implements Engine {
 
     private static final class Sym {
         final String name;
+        final List<G> orders = new ArrayList<>();
         long seq;
         boolean halted;
 
@@ -90,9 +98,9 @@ public final class GoldenEngine implements Engine {
     };
 
     private final int shard;
-    private final List<G> resting = new ArrayList<>();
-    private final List<Sym> symbols = new ArrayList<>();
-    private final List<long[]> highWater = new ArrayList<>();
+    private final Map<String, Sym> symbols = new HashMap<>();
+    private final Map<Long, Map<Long, G>> live = new HashMap<>(); // session → clOrdId → order
+    private final Map<Long, Long> highWater = new HashMap<>();
     private boolean closed;
     private long last = -1;
     private long chain = HashChain.INITIAL;
@@ -173,35 +181,23 @@ public final class GoldenEngine implements Engine {
     }
 
     private boolean seen(long session, long clOrdId) {
-        for (long[] e : highWater) {
-            if (e[0] == session) {
-                if (clOrdId <= e[1]) {
-                    out.add(new DuplicateIgnored(session, clOrdId));
-                    return true;
-                }
-                e[1] = clOrdId;
-                return false;
-            }
+        Long hw = highWater.get(session);
+        if (hw != null && clOrdId <= hw) {
+            out.add(new DuplicateIgnored(session, clOrdId));
+            return true;
         }
-        highWater.add(new long[] {session, clOrdId});
+        highWater.put(session, clOrdId);
         return false;
     }
 
     private Sym sym(String name) {
-        for (Sym s : symbols) {
-            if (s.name.equals(name)) {
-                return s;
-            }
-        }
-        Sym s = new Sym(name);
-        symbols.add(s);
-        return s;
+        return symbols.computeIfAbsent(name, Sym::new);
     }
 
     private G best(String symbol, Side side) {
         G best = null;
-        for (G g : resting) {
-            if (g.symbol.equals(symbol) && g.side == side && (best == null || SPEC_ORDER.compare(g, best) < 0)) {
+        for (G g : sym(symbol).orders) {
+            if (g.side == side && (best == null || SPEC_ORDER.compare(g, best) < 0)) {
                 best = g;
             }
         }
@@ -209,17 +205,31 @@ public final class GoldenEngine implements Engine {
     }
 
     private G find(long session, long clOrdId) {
-        for (G g : resting) {
-            if (g.session == session && g.clOrdId == clOrdId) {
-                return g;
-            }
+        Map<Long, G> m = live.get(session);
+        return m == null ? null : m.get(clOrdId);
+    }
+
+    private void index(G g) {
+        live.computeIfAbsent(g.session, s -> new HashMap<>()).put(g.clOrdId, g);
+    }
+
+    private void unindex(G g) {
+        Map<Long, G> m = live.get(g.session);
+        if (m != null) {
+            m.remove(g.clOrdId);
         }
-        return null;
     }
 
     private void post(G g) {
-        resting.add(g);
-        out.add(new MdAdd(g.symbol, ++sym(g.symbol).seq, g.orderId, g.side, g.price, g.leaves()));
+        Sym s = sym(g.symbol);
+        s.orders.add(g);
+        index(g);
+        out.add(new MdAdd(g.symbol, ++s.seq, g.orderId, g.side, g.price, g.leaves()));
+    }
+
+    private void remove(G g) {
+        sym(g.symbol).orders.remove(g);
+        unindex(g);
     }
 
     // ---- Events ----------------------------------------------------------------------
@@ -295,7 +305,7 @@ public final class GoldenEngine implements Engine {
             out.add(new Fill(a.session, a.clOrdId, a.orderId, a.symbol, a.side, r.price, q, a.leaves(), true, matches));
             out.add(new MdExecute(r.symbol, ++sym(r.symbol).seq, r.orderId, r.price, q, matches));
             if (r.leaves() == 0) {
-                resting.remove(r);
+                remove(r);
             }
         }
         return false;
@@ -311,7 +321,7 @@ public final class GoldenEngine implements Engine {
             out.add(new CancelRejected(c.sessionId(), c.clOrdId(), c.origClOrdId(), why));
             return;
         }
-        resting.remove(g);
+        remove(g);
         out.add(new Cancelled(g.session, g.clOrdId, c.clOrdId(), g.orderId, g.leaves(), CancelReason.REQUESTED));
         out.add(new MdDelete(g.symbol, ++sym(g.symbol).seq, g.orderId));
     }
@@ -339,23 +349,25 @@ public final class GoldenEngine implements Engine {
         }
         Sym s = sym(g.symbol);
         if (r.newQty() <= g.filled) {
-            resting.remove(g);
+            remove(g);
             out.add(new Cancelled(g.session, g.clOrdId, r.clOrdId(), g.orderId, g.leaves(), CancelReason.REPLACED_TO_ZERO));
             out.add(new MdDelete(g.symbol, ++s.seq, g.orderId));
             return;
         }
         long before = g.leaves();
         boolean keep = r.newPrice() == g.price && r.newQty() - g.filled <= before;
+        unindex(g);
         g.clOrdId = r.clOrdId();
         g.qty = r.newQty();
         if (keep) {
+            index(g);
             out.add(new Replaced(g.session, g.clOrdId, r.origClOrdId(), g.orderId, g.qty, g.price, g.leaves(), true));
             if (g.leaves() < before) {
                 out.add(new MdReduce(g.symbol, ++s.seq, g.orderId, g.leaves()));
             }
             return;
         }
-        resting.remove(g);
+        s.orders.remove(g);
         g.price = r.newPrice();
         g.priority = offset;
         out.add(new Replaced(g.session, g.clOrdId, r.origClOrdId(), g.orderId, g.qty, g.price, g.leaves(), false));
@@ -367,16 +379,18 @@ public final class GoldenEngine implements Engine {
 
     private void cancelWhere(MassCancel.Scope scope, long id, CancelReason reason) {
         List<G> hits = new ArrayList<>();
-        for (G g : resting) {
-            if (scope == MassCancel.Scope.ALL
-                    || (scope == MassCancel.Scope.ACCOUNT && g.account == id)
-                    || (scope == MassCancel.Scope.SESSION && g.session == id)) {
-                hits.add(g);
+        for (Sym s : symbols.values()) {
+            for (G g : s.orders) {
+                if (scope == MassCancel.Scope.ALL
+                        || (scope == MassCancel.Scope.ACCOUNT && g.account == id)
+                        || (scope == MassCancel.Scope.SESSION && g.session == id)) {
+                    hits.add(g);
+                }
             }
         }
         hits.sort(SPEC_ORDER);
         for (G g : hits) {
-            resting.remove(g);
+            remove(g);
             out.add(new Cancelled(g.session, g.clOrdId, 0, g.orderId, g.leaves(), reason));
             out.add(new MdDelete(g.symbol, ++sym(g.symbol).seq, g.orderId));
         }
@@ -401,7 +415,10 @@ public final class GoldenEngine implements Engine {
     // ---- State ---------------------------------------------------------------------
 
     private List<OrderView> sortedOrders() {
-        List<G> sorted = new ArrayList<>(resting);
+        List<G> sorted = new ArrayList<>();
+        for (Sym s : symbols.values()) {
+            sorted.addAll(s.orders);
+        }
         sorted.sort(SPEC_ORDER);
         List<OrderView> views = new ArrayList<>(sorted.size());
         for (G g : sorted) {
@@ -413,18 +430,16 @@ public final class GoldenEngine implements Engine {
 
     @Override
     public StateView stateView() {
-        List<Sym> syms = new ArrayList<>(symbols);
+        List<Sym> syms = new ArrayList<>(symbols.values());
         syms.sort(Comparator.comparing(s -> s.name));
         List<SymbolView> sv = new ArrayList<>();
         for (Sym s : syms) {
             sv.add(new SymbolView(s.name, s.seq, s.halted));
         }
-        List<long[]> hw = new ArrayList<>(highWater);
-        hw.sort(Comparator.comparingLong(e -> e[0]));
         List<DedupEntry> dedup = new ArrayList<>();
-        for (long[] e : hw) {
-            dedup.add(new DedupEntry(e[0], e[1]));
-        }
+        highWater.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> dedup.add(new DedupEntry(e.getKey(), e.getValue())));
         return new StateView(sv, sortedOrders(), dedup, closed);
     }
 }

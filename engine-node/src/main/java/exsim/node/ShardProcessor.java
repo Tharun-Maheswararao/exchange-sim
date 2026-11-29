@@ -16,13 +16,19 @@ import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 
 /**
- * Turns {@code orders} records into output records for one shard. Pure apart from the
- * telemetry header: no Kafka I/O, so it is unit-testable and shared by primary and
- * (from Week 3) standby.
+ * Turns {@code orders} records into output records for one shard. No Kafka I/O, so it is
+ * unit-testable and shared by both roles. Every applied offset's chain value is kept in
+ * {@link ChainHistory} for checkpoint comparison.
  */
 public final class ShardProcessor {
+
+    /** Outputs of one input offset, and the chain value after it. */
+    public record Entry(long srcOffset, List<ProducerRecord<byte[], byte[]>> records, long chain) {
+    }
+
     private final int shard;
     private final MatchingEngine engine;
+    private final ChainHistory history = new ChainHistory(1 << 18);
 
     public ShardProcessor(int shard) {
         this.shard = shard;
@@ -33,37 +39,53 @@ public final class ShardProcessor {
         return engine;
     }
 
-    /** Applies a record whose outputs were already published (catch-up after restart). */
-    public void replay(ConsumerRecord<byte[], byte[]> record) {
-        engine.apply(record.offset(), EventCodec.decode(record.value()));
+    public ChainHistory history() {
+        return history;
     }
 
-    /**
-     * Applies a batch and returns the records to publish in one transaction: every output,
-     * routed by topic, followed by a chain checkpoint on {@code exec-reports}.
-     */
-    public List<ProducerRecord<byte[], byte[]>> process(List<ConsumerRecord<byte[], byte[]>> batch) {
-        List<ProducerRecord<byte[], byte[]>> out = new ArrayList<>(batch.size() * 4 + 1);
+    /** Applies a record whose outputs were already published. */
+    public void replay(ConsumerRecord<byte[], byte[]> record) {
+        engine.apply(record.offset(), EventCodec.decode(record.value()));
+        history.put(record.offset(), engine.chainValue());
+    }
+
+    /** Applies a record and returns its output records, routed by topic. */
+    public Entry apply(ConsumerRecord<byte[], byte[]> rec) {
+        InputEvent event = EventCodec.decode(rec.value());
+        List<Output> outputs = engine.apply(rec.offset(), event);
+        history.put(rec.offset(), engine.chainValue());
+        Header gw = rec.headers().lastHeader(Topics.HDR_GATEWAY_NS);
         long engineNs = epochNanos();
-        for (ConsumerRecord<byte[], byte[]> rec : batch) {
-            InputEvent event = EventCodec.decode(rec.value());
-            List<Output> outputs = engine.apply(rec.offset(), event);
-            Header gw = rec.headers().lastHeader(Topics.HDR_GATEWAY_NS);
-            for (Output o : outputs) {
-                byte[] value = new ExecRecord.Report(rec.offset(), o).encode();
-                if (OutputCodec.isExecReport(o)) {
-                    long session = OutputCodec.sessionOf(o);
-                    out.add(record(Topics.EXEC_REPORTS, session >= 0 ? longBytes(session) : null, value, gw, engineNs));
-                }
-                if (OutputCodec.isMarketData(o)) {
-                    out.add(record(Topics.MD_UPDATES, null, value, gw, engineNs));
-                }
+        List<ProducerRecord<byte[], byte[]>> out = new ArrayList<>(outputs.size() + 1);
+        for (Output o : outputs) {
+            byte[] value = new ExecRecord.Report(rec.offset(), o).encode();
+            if (OutputCodec.isExecReport(o)) {
+                long session = OutputCodec.sessionOf(o);
+                out.add(record(Topics.EXEC_REPORTS, session >= 0 ? longBytes(session) : null, value, gw, engineNs));
+            }
+            if (OutputCodec.isMarketData(o)) {
+                out.add(record(Topics.MD_UPDATES, null, value, gw, engineNs));
             }
         }
-        if (!batch.isEmpty()) {
-            long last = batch.get(batch.size() - 1).offset();
-            out.add(record(Topics.EXEC_REPORTS, null, new ExecRecord.Checkpoint(last, engine.chainValue()).encode(),
-                    null, engineNs));
+        return new Entry(rec.offset(), out, engine.chainValue());
+    }
+
+    /** Chain checkpoint record: the last record of every primary transaction. */
+    public ProducerRecord<byte[], byte[]> checkpoint(long srcOffset, long chain) {
+        return record(Topics.EXEC_REPORTS, null, new ExecRecord.Checkpoint(srcOffset, chain).encode(), null,
+                epochNanos());
+    }
+
+    /** Applies a batch and returns all records for one transaction, checkpoint last. */
+    public List<ProducerRecord<byte[], byte[]>> process(List<ConsumerRecord<byte[], byte[]>> batch) {
+        List<ProducerRecord<byte[], byte[]>> out = new ArrayList<>();
+        Entry last = null;
+        for (ConsumerRecord<byte[], byte[]> rec : batch) {
+            last = apply(rec);
+            out.addAll(last.records());
+        }
+        if (last != null) {
+            out.add(checkpoint(last.srcOffset(), last.chain()));
         }
         return out;
     }
