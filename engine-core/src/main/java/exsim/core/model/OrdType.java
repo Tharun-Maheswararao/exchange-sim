@@ -12,4 +12,12 @@ public enum OrdType {
     public int code() {
         return ordinal() + 1;
     }
+
+    public static OrdType fromCode(int code) {
+        OrdType[] all = values();
+        if (code < 1 || code > all.length) {
+            throw new IllegalArgumentException("bad order type code " + code);
+        }
+        return all[code - 1];
+    }
 }

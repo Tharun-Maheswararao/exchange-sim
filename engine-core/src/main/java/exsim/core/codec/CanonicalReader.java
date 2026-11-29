@@ -39,6 +39,19 @@ public final class CanonicalReader {
         return v == 1;
     }
 
+    public int u16() {
+        need(2);
+        int v = (buf[pos] & 0xFF) | (buf[pos + 1] & 0xFF) << 8;
+        pos += 2;
+        return v;
+    }
+
+    public void bytes(byte[] dst) {
+        need(dst.length);
+        System.arraycopy(buf, pos, dst, 0, dst.length);
+        pos += dst.length;
+    }
+
     public int i32() {
         need(4);
         int v = (int) Canonical.INT.get(buf, pos);

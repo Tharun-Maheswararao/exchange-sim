@@ -613,39 +613,39 @@ exchange-sim/
 
 The rest of the plan depends on these documents, so this week is required.
 
-- [ ] `spec/matching.md`: order types, collar, priority, cancel-replace rules, tick and lot size, self-trade prevention, halt, EndOfDay, ID formats, control messages
-- [ ] About 50 scenario cases in the spec as tables (input events → expected outputs), covering every rule above
-- [ ] `spec/protocol.md`: message layouts, session layer, resume vector, watermarks, clOrdId rule, `Busy` retry rule
-- [ ] `spec/itch-mapping.md`: mapping table, account and session assignment, synthetic IOC account rule, divergence handling
-- [ ] `spec/digest.md`: canonical encodings, per-symbol and shard digests, chain formula
-- [ ] Pick 10–50 symbols; download one ITCH day; use your C++ handler to count message types per symbol (sizes the replay)
-- [ ] Gradle multi-module repo skeleton; GitHub Actions CI (build + test on every push)
-- [ ] Compose skeleton: 3 KRaft brokers, Postgres, MinIO, Prometheus
+- [x] `spec/matching.md`: order types, collar, priority, cancel-replace rules, tick and lot size, self-trade prevention, halt, EndOfDay, ID formats, control messages
+- [x] About 50 scenario cases in the spec as tables (input events → expected outputs), covering every rule above *(36 written so far)*
+- [x] `spec/protocol.md`: message layouts, session layer, resume vector, watermarks, clOrdId rule, `Busy` retry rule
+- [x] `spec/itch-mapping.md`: mapping table, account and session assignment, synthetic IOC account rule, divergence handling
+- [x] `spec/digest.md`: canonical encodings, per-symbol and shard digests, chain formula
+- [x] Pick 10–50 symbols; download one ITCH day; use your C++ handler to count message types per symbol (sizes the replay) *(done with `replayer scan` on the existing ITCH file)*
+- [x] Gradle multi-module repo skeleton; GitHub Actions CI (build + test on every push)
+- [x] Compose skeleton: 3 KRaft brokers, Postgres, MinIO, Prometheus *(MinIO dropped: no longer publishes images; local volume until Week 4)*
 - [ ] If EKS stays in scope: activate the `run-id` cost tag and create the budget alert
 
 **Exit:** the four specs are written and re-read once with fresh eyes; the scenario tables exist; CI is green on an empty build.
 
 ### Week 1 · Dec 18 – 24 · Engine core and golden model
 
-- [ ] Domain model: orders, input events, output records, integer prices
-- [ ] Order book: sorted price levels, FIFO queues, order index
-- [ ] Matching: LIMIT, MARKET with collar, IOC, cancel, cancel-replace priority rules, self-trade prevention, halt/resume, EndOfDay, `MarketClosed`
-- [ ] Duplicate high-water marks per (session, shard); market data sequence numbers
-- [ ] Hash chain, per-symbol digest, shard digest, state digest
-- [ ] Canonical snapshot write and read, with a format version
-- [ ] Golden engine (linear scans), written from the spec rather than from engine code
-- [ ] Spec scenario tests run against both engines
-- [ ] jqwik differential tests with biased generators; determinism test
+- [x] Domain model: orders, input events, output records, integer prices
+- [x] Order book: sorted price levels, FIFO queues, order index
+- [x] Matching: LIMIT, MARKET with collar, IOC, cancel, cancel-replace priority rules, self-trade prevention, halt/resume, EndOfDay, `MarketClosed`
+- [x] Duplicate high-water marks per (session, shard); market data sequence numbers
+- [x] Hash chain, per-symbol digest, shard digest, state digest
+- [x] Canonical snapshot write and read, with a format version
+- [x] Golden engine (linear scans), written from the spec rather than from engine code
+- [x] Spec scenario tests run against both engines
+- [x] jqwik differential tests with biased generators; determinism test
 
 **Exit:** all scenario tests pass; differential tests pass on ≥10⁶ events; snapshot → restore gives an identical digest; determinism test passes.
 
 ### Week 2 · Dec 25 – 31 · End-to-end single node (lighter holiday week)
 
-- [ ] `protocol` codec with round-trip tests
-- [ ] Gateway: Netty server, logon, heartbeats, resume vector, watermarks, single FIFO path per session plus the ordering test (no risk checks yet)
-- [ ] engine-node, primary only: `assign()`, batch caps, transactions, `ChainCheckpoint`, telemetry in headers
-- [ ] Replayer v1: A/F, D and E mapping; open-loop sending; sent and response logs
-- [ ] Compose stack running all of the above
+- [x] `protocol` codec with round-trip tests
+- [x] Gateway: Netty server, logon, heartbeats, resume vector, watermarks, single FIFO path per session plus the ordering test (no risk checks yet)
+- [x] engine-node, primary only: `assign()`, batch caps, transactions, `ChainCheckpoint`, telemetry in headers
+- [x] Replayer v1: A/F, D and E mapping; open-loop sending; sent and response logs *(C, X and U mapped too)*
+- [x] Compose stack running all of the above
 
 **Exit:** an ITCH slice for 10 symbols plays end to end; first fill ratio and divergence rate recorded.
 

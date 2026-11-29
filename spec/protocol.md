@@ -1,56 +1,64 @@
 # Order entry protocol
 
-**Status:** draft, written in Week 0. To be implemented in Week 2 (`protocol` and `gateway` modules).
+**Status:** implemented in Week 2.
+- Codec: `protocol` module (`Wire`, `WireCodec`).
+- Server: `gateway`.
+- Client: `replayer`.
 
 ## 1. Framing
 
 TCP, one connection per session. Every message is:
 
 ```
-u16 length   (bytes after this field, little-endian)
-u8  type
+u16 length   (bytes after this field, little-endian; covers type + body)
+u8  type     (uppercase = client → gateway, lowercase = gateway → client)
 ... body (fixed layout per type, little-endian)
 ```
 
-Prices are `i64` with 4 implied decimals. Symbols are 8 ASCII bytes, right-padded with spaces.
+Prices are `i64` with 4 implied decimals. Symbols are 8 ASCII bytes, right-padded with spaces. The maximum frame body is 65,535 bytes.
 
-## 2. Inbound messages (client → gateway)
+## 2. Client → gateway
 
 | Type | Message | Body |
 |---|---|---|
-| `L` | Logon | i64 sessionId, 16 bytes credentials, u8 nShards, nShards × i64 lastOffset (resume vector) |
+| `L` | Logon | i64 sessionId, 16 bytes credentials, u8 n, n × i64 resume offset |
 | `H` | Heartbeat | — |
 | `O` | Logout | — |
 | `N` | NewOrder | i64 clOrdId, sym symbol, u8 side, u8 type, i64 qty, i64 price |
-| `X` | Cancel | i64 clOrdId, i64 origClOrdId |
-| `R` | CancelReplace | i64 clOrdId, i64 origClOrdId, i64 newQty, i64 newPrice |
+| `X` | Cancel | i64 clOrdId, i64 origClOrdId, sym symbol |
+| `R` | CancelReplace | i64 clOrdId, i64 origClOrdId, sym symbol, i64 newQty, i64 newPrice |
 
-The gateway fills in the account from the session and the receive timestamp; neither is client-controlled.
+- **Why cancels and replaces carry the symbol:** it routes them to the shard that holds the original order, as in FIX.
+- **Gateway-filled fields:** the gateway sets the account (from the session; one account per session for now) and the receive timestamp, carried as a Kafka header. Neither is client-controlled.
+- **Rejected at the gateway:** a malformed message, any message before logon, or a clOrdId below 1 closes the connection.
 
-## 3. Outbound messages (gateway → client)
+## 3. Gateway → client
 
 | Type | Message | Body |
 |---|---|---|
-| `l` | LogonAck | u8 nShards |
+| `l` | LogonAck | u8 shard count |
+| `z` | LogonRejected | u8 reason (1 = session already connected, 2 = bad logon) |
 | `h` | Heartbeat | — |
-| `a` | Accepted | u8 shard, i64 offset, then the fields of the engine record |
-| `f` | Fill | u8 shard, i64 offset, engine record fields |
-| `c` | Cancelled | u8 shard, i64 offset, engine record fields |
-| `p` | Replaced | u8 shard, i64 offset, engine record fields |
-| `j` | Rejected | u8 shard, i64 offset, engine record fields |
-| `k` | CancelRejected | u8 shard, i64 offset, engine record fields |
-| `d` | DuplicateIgnored | u8 shard, i64 offset, i64 clOrdId |
-| `b` | Busy | i64 clOrdId (from the gateway; never reached the log) |
-| `w` | Watermark | u8 shard, i64 offset |
-
-Engine record fields follow `spec/digest.md`, section 2.
+| `r` | Report | u8 shard, i64 exec-reports offset, engine output (canonical encoding, tag included; `spec/digest.md` §2) |
+| `b` | Busy | i64 clOrdId: the order never reached the log |
+| `w` | Watermark | u8 shard, i64 offset: everything up to and including this offset has been delivered |
 
 ## 4. Session rules
 
-1. **clOrdId** is a `u64` that strictly increases per session, starting at 1. Gaps are allowed. Cancels and replaces use fresh clOrdIds.
-2. **Resume vector:** the client keeps, per shard, the highest offset it has received from engine reports or watermarks. `Logon` carries that vector. The gateway replays that session's reports after each offset, then goes live. The client drops any report whose `(shard, offset)` is at or below what it has already seen.
-3. **Watermarks:** about once a second, the gateway sends `Watermark(shard, offset)` for every shard: the highest offset it has fully processed. It is always sent after that session's reports up to that offset.
-4. **First logon:** an empty vector (all zeros) starts every shard at the current end of the partition.
-5. **Resend after reconnect:** the client resends every order without a response, in original order, with the same clOrdId. Copies that already reached the log come back as `DuplicateIgnored`, and their real outcome arrives through the resume replay.
-6. **Busy:** the order never reached the log. Retry with a **new** clOrdId and record the link.
-7. **Heartbeats:** both sides send one after 1 s of silence. The connection is dropped after 3 s without any inbound bytes.
+1. **clOrdId** strictly increases per session, starting at 1. Gaps are allowed. Cancels and replaces use fresh clOrdIds.
+2. **Resume vector:** `resume[s]` is the **next** exec-reports offset the client wants on shard `s`, i.e. the highest offset seen plus 1, or 0 for the start. `−1` means "start live at the current end". On logon:
+   1. The gateway notes its current position P per shard.
+   2. It replays the session's reports from `resume[s]` up to P.
+   3. It sends reports at or above P that arrived meanwhile.
+   4. Then it goes live.
+
+   The client drops any report at or below a `(shard, offset)` it has already seen.
+3. **Watermarks:** about once a second the gateway sends `Watermark(shard, offset)` for every shard, always after that session's reports up to that offset. The client advances its vector from them too, so a quiet session still resumes from a recent offset. Watermarks are only sent once the session is live, so the first watermark per shard also means "replay finished".
+4. **Resend after reconnect:** the client resends every order without a response, in original order, with the same clOrdId. Copies that already reached the log come back as `DuplicateIgnored`, and their real outcome arrives through the replay. (Replayer support for this arrives in Week 3.)
+5. **Busy:** retry with a **new** clOrdId and record the link. Reusing the old one would be ignored as a duplicate.
+6. **Heartbeats:** the client sends one at least every second. The gateway sends one after 1 s without writes, and closes the connection after 3 s with no inbound bytes.
+7. **One connection per session:** a second logon for a connected session gets `LogonRejected(1)`.
+
+## 5. Ordering guarantee
+
+The engine's duplicate check depends on per-session order within a partition. Each connection is handled on one Netty event loop, and every gateway sends through one idempotent producer (at most 5 requests in flight, so retries keep order). A session's orders therefore reach each partition in the order they arrived on the socket. `GatewayHandlerTest` checks this with interleaved sessions.

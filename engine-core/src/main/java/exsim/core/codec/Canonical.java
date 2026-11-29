@@ -49,6 +49,16 @@ public final class Canonical {
         return u8(v ? 1 : 0);
     }
 
+    public Canonical u16(int v) {
+        if (v < 0 || v > 0xFFFF) {
+            throw new IllegalArgumentException("u16 out of range: " + v);
+        }
+        ensure(2);
+        buf[len++] = (byte) v;
+        buf[len++] = (byte) (v >>> 8);
+        return this;
+    }
+
     public Canonical i32(int v) {
         ensure(4);
         INT.set(buf, len, v);

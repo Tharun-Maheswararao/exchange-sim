@@ -12,4 +12,12 @@ public enum Reject {
     public int code() {
         return ordinal() + 1;
     }
+
+    public static Reject fromCode(int code) {
+        Reject[] all = values();
+        if (code < 1 || code > all.length) {
+            throw new IllegalArgumentException("bad reject code " + code);
+        }
+        return all[code - 1];
+    }
 }

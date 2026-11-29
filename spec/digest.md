@@ -102,3 +102,32 @@ On restore:
 3. Rebuild the books by appending orders in canonical order. This restores queue priority exactly.
 
 Snapshots are canonical: `snapshot(restore(s)) == s` byte for byte.
+
+## 7. Kafka record values
+
+Implemented in `protocol` (`EventCodec`, `ExecRecord`).
+
+### 7.1 `orders` (key: i64 sessionId, or none for control messages)
+
+| Tag | Event | Fields after the tag |
+|---|---|---|
+| 1 | NewOrder | i64 sessionId, i64 clOrdId, i64 account, sym symbol, u8 side, u8 type, i64 qty, i64 price |
+| 2 | CancelOrder | i64 sessionId, i64 clOrdId, i64 origClOrdId |
+| 3 | ReplaceOrder | i64 sessionId, i64 clOrdId, i64 origClOrdId, i64 newQty, i64 newPrice |
+| 10 | MassCancel | u8 scope (ACCOUNT 1, SESSION 2, ALL 3), i64 id |
+| 11 | Halt | sym symbol |
+| 12 | Resume | sym symbol |
+| 13 | EndOfDay | — |
+
+Header `gw-ns`: the gateway's receive time in epoch nanoseconds. It is telemetry and never hashed.
+
+### 7.2 `exec-reports` and `md-updates`
+
+Every value starts with `i64 srcOffset`: the `orders` offset that produced it.
+- **Report:** `i64 srcOffset ‖ encode(output)` (section 2).
+  - Exec reports are keyed by i64 sessionId.
+  - Market data records have no key.
+  - BookDigest goes to both topics.
+- **ChainCheckpoint:** `i64 lastSrcOffset ‖ u8 40 ‖ i64 chain`. It is the last record of every primary transaction, on `exec-reports`.
+
+The engine copies header `gw-ns` from the input and adds `eng-ns`, its publish time. Both are telemetry and never hashed.

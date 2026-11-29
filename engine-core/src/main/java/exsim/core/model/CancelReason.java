@@ -12,4 +12,12 @@ public enum CancelReason {
     public int code() {
         return ordinal() + 1;
     }
+
+    public static CancelReason fromCode(int code) {
+        CancelReason[] all = values();
+        if (code < 1 || code > all.length) {
+            throw new IllegalArgumentException("bad cancel reason code " + code);
+        }
+        return all[code - 1];
+    }
 }
