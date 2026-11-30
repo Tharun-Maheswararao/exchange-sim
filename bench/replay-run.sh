@@ -15,11 +15,11 @@ shift
 COMPOSE=(docker compose --progress quiet -f deploy/compose/docker-compose.yml)
 
 ./gradlew installDist -q --console=plain
-"${COMPOSE[@]}" down --remove-orphans >/dev/null 2>&1 || true
+"${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
 "${COMPOSE[@]}" up -d --build
 echo "waiting for the gateway..."
 for _ in $(seq 1 120); do
-  if "${COMPOSE[@]}" logs gateway 2>/dev/null | grep -q "gateway listening"; then
+  if [ "$("${COMPOSE[@]}" logs gateway-a gateway-b 2>/dev/null | grep -c "listening on")" -ge 2 ]; then
     break
   fi
   sleep 1

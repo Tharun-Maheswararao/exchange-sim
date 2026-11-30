@@ -1,0 +1,3 @@
+{"scenario":"7","run":5,"shard":1,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":30,"failoverMs":-1,"noResponse":0,"verify":"fail"}
+{"scenario":"6","run":10,"shard":0,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":34,"failoverMs":-1,"noResponse":0,"verify":"fail"}
+{"scenario":"5","run":8,"shard":1,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":15,"failoverMs":-1,"noResponse":0,"verify":"fail"}

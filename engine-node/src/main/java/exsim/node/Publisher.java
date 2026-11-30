@@ -7,10 +7,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.BooleanSupplier;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.ProducerFencedException;
@@ -25,6 +27,13 @@ import org.slf4j.LoggerFactory;
 final class Publisher implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Publisher.class);
     static final String PAUSE_HOOK = "pause-before-commit";
+    /**
+     * In a transaction larger than this, the publisher flushes and renews the lease after
+     * every this many records. EndOfDay on a busy shard is one input event with one output
+     * record per resting order (about 225k in the chaos runs): sent in one go, its commit
+     * outlasts the lease and causes a needless failover.
+     */
+    static final int LEASE_CHECK_RECORDS = 8192;
 
     private final KafkaProducer<byte[], byte[]> producer;
     private final TopicPartition ordersPartition;
@@ -42,18 +51,42 @@ final class Publisher implements AutoCloseable {
         producer.initTransactions();
     }
 
-    /** Publishes outputs, the checkpoint and the consumed offset in one transaction. */
-    void publish(List<ShardProcessor.Entry> entries, ProducerRecord<byte[], byte[]> checkpoint, long nextOffset) {
+    /**
+     * Publishes outputs, the checkpoint and the consumed offset in one transaction.
+     * {@code keepLease} is called between chunks of a large transaction, after the chunk
+     * is flushed; it renews the lease if due and returns false if the lease is gone, in
+     * which case the transaction is aborted and nothing is committed.
+     */
+    void publish(List<ShardProcessor.Entry> entries, ProducerRecord<byte[], byte[]> checkpoint, long nextOffset,
+                 BooleanSupplier keepLease) {
         producer.beginTransaction();
+        int sinceCheck = 0;
         for (ShardProcessor.Entry e : entries) {
             for (ProducerRecord<byte[], byte[]> r : e.records()) {
                 producer.send(r);
+                if (++sinceCheck == LEASE_CHECK_RECORDS) {
+                    sinceCheck = 0;
+                    producer.flush();
+                    if (!keepLease.getAsBoolean()) {
+                        producer.abortTransaction();
+                        throw new LeaseLostException();
+                    }
+                }
             }
         }
         producer.send(checkpoint);
         pauseIfRequested();
         producer.sendOffsetsToTransaction(Map.of(ordersPartition, new OffsetAndMetadata(nextOffset)), group);
         producer.commitTransaction();
+    }
+
+    /** The lease was lost in the middle of a transaction, which was aborted. */
+    static final class LeaseLostException extends KafkaException {
+        private static final long serialVersionUID = 1L;
+
+        LeaseLostException() {
+            super("lease lost during a large transaction; aborted");
+        }
     }
 
     /**

@@ -651,7 +651,7 @@ The rest of the plan depends on these documents, so this week is required.
 
 ### Week 3 · Jan 1 – 7 · Replication, fencing and failover
 
-- [ ] risk-lib: checks, exposure counted at send time, positions from fills; gateway reads `risk-limits` (seeded by a script for now) *(moved to Week 4, with the risk service)*
+- [x] risk-lib: checks, exposure counted at send time, positions from fills; gateway reads `risk-limits` (seeded by a script for now) *(moved to Week 4, with the risk service; done there)*
 - [x] engine-node standby: output buffer, `publishedUpTo`, discard-at-apply, checkpoint comparison, divergence metric, bounded buffer
 - [x] Postgres `LeaderElector` using database time
 - [x] Producer rules (5.1) and promotion protocol (5.3), with the four boundary unit tests
@@ -665,16 +665,16 @@ The rest of the plan depends on these documents, so this week is required.
 
 ### Week 4 · Jan 8 – 14 · Recovery, services and the full chaos suite
 
-- [ ] Snapshots: standby snapshotting, primary fallback, upload to MinIO, cold restart with digest check
-- [ ] md-query-service: fills sink with offsets in the same transaction, book state with persisted snapshots, ITCH-style feed with snapshots and gap recovery, slow-subscriber handling, REST
-- [ ] risk-service: `risk-limits` publisher, positions sink, kill switch, `Halt`/`Resume`/`EndOfDay` writer
-- [ ] Gateway: account ownership leases, handover with rebuild, losing ownership, restart rebuild
-- [ ] Backpressure: `autoRead`, bounded queues, `Busy`, queue-depth gauges
-- [ ] Toxiproxy in Compose
-- [ ] Verifier: checks 4 and 9 (everything except 7)
-- [ ] Run scenarios 3–9, 11 and 12
+- [x] Snapshots: standby snapshotting, primary fallback, upload to MinIO, cold restart with digest check *(shared Docker volume instead of MinIO; snapshots scoped by the `orders` topic id so a stale one can never be applied to a new log)*
+- [x] md-query-service: fills sink with offsets in the same transaction, book state with persisted snapshots, ITCH-style feed with snapshots and gap recovery, slow-subscriber handling, REST *(the feed is TCP, so recovery is by snapshot: on join and on conflation; `spec/md-feed.md`)*
+- [x] risk-service: `risk-limits` publisher, positions sink, kill switch, `Halt`/`Resume`/`EndOfDay` writer *(also serves account snapshots for gateway takeovers; risk-lib from Week 3 landed here too)*
+- [x] Gateway: account ownership leases, handover with rebuild, losing ownership, restart rebuild *(one account per session; two gateways in Compose)*
+- [x] Backpressure: `autoRead`, bounded queues, `Busy`, queue-depth gauges
+- [x] Toxiproxy in Compose *(replaced by `docker network disconnect`: the Toxiproxy image tag no longer exists, and a real partition needs no extra moving parts)*
+- [x] Verifier: checks 4 and 9 (everything except 7) *(plus check 11 for the kill switch)*
+- [x] Run scenarios 3–9, 11 and 12
 
-**Exit (MVP):** all 12 scenarios pass 10/10 on Compose, and the README draft includes the Compose results. From here on the project is complete and presentable; everything after this week adds to it.
+**Exit (MVP):** all 12 scenarios pass 10/10 on Compose, and the README draft includes the Compose results. From here on the project is complete and presentable; everything after this week adds to it. **Met on 29 Nov: 120/120** (`bench/results/2026-11-29-week4-chaos/`). Getting there found two bugs, both fixed: a Kafka 4.1.0 transaction-coordinator hang (KAFKA-19999; moved to Kafka 4.2.1) and an EndOfDay transaction outlasting the lease.
 
 ### Week 5 · Jan 15 – 21 · C++ integration, observability, Kubernetes
 

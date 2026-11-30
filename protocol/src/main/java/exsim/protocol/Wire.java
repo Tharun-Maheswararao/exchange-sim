@@ -45,6 +45,7 @@ public sealed interface Wire {
     record LogonRejected(int reason) implements Wire {
         public static final int ALREADY_CONNECTED = 1;
         public static final int BAD_LOGON = 2;
+        public static final int OWNED_ELSEWHERE = 3;
     }
 
     /** An engine output from {@code exec-reports} partition {@code shard} at {@code offset}. */
@@ -53,6 +54,15 @@ public sealed interface Wire {
 
     /** The order never reached the log; retry with a new clOrdId. */
     record Busy(long clOrdId) implements Wire {
+    }
+
+    /** Rejected by the gateway's pre-trade risk check; the order never reached the log. */
+    record RiskRejected(long clOrdId, int reason) implements Wire {
+        public static final int MAX_ORDER_QTY = 1;
+        public static final int MAX_NOTIONAL = 2;
+        public static final int MAX_OPEN_ORDERS = 3;
+        public static final int MAX_POSITION = 4;
+        public static final int BLOCKED = 5;
     }
 
     /** Everything up to and including {@code offset} on {@code shard} has been delivered. */

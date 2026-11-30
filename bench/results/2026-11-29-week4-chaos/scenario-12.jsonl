@@ -1,0 +1,10 @@
+{"scenario":"12","run":1,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":26,"failoverMs":33526,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":2,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":39,"failoverMs":32950,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":3,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":42,"failoverMs":36242,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":4,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":38,"failoverMs":33667,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":5,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":12,"failoverMs":36181,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":6,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":18,"failoverMs":32235,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":7,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":34,"failoverMs":32751,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":8,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":44,"failoverMs":33213,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":9,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":23,"failoverMs":35794,"noResponse":0,"verify":"pass"}
+{"scenario":"12","run":10,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":35,"failoverMs":32271,"noResponse":0,"verify":"pass"}

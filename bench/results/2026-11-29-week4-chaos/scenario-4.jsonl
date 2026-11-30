@@ -1,0 +1,10 @@
+{"scenario":"4","run":1,"shard":0,"victim":"kafka1","variant":"broker-sigkill","faultDelaySec":23,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":2,"shard":1,"victim":"kafka1","variant":"broker-sigkill","faultDelaySec":38,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":3,"shard":1,"victim":"kafka2","variant":"broker-sigkill","faultDelaySec":29,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":4,"shard":0,"victim":"kafka3","variant":"broker-sigkill","faultDelaySec":44,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":5,"shard":0,"victim":"kafka1","variant":"broker-sigkill","faultDelaySec":20,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":6,"shard":1,"victim":"kafka2","variant":"broker-sigkill","faultDelaySec":24,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":7,"shard":1,"victim":"kafka1","variant":"broker-sigkill","faultDelaySec":45,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":8,"shard":0,"victim":"kafka3","variant":"broker-sigkill","faultDelaySec":44,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":9,"shard":0,"victim":"kafka3","variant":"broker-sigkill","faultDelaySec":19,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"4","run":10,"shard":1,"victim":"kafka3","variant":"broker-sigkill","faultDelaySec":25,"failoverMs":-1,"noResponse":0,"verify":"pass"}

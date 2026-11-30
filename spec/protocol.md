@@ -37,10 +37,11 @@ Prices are `i64` with 4 implied decimals. Symbols are 8 ASCII bytes, right-padde
 | Type | Message | Body |
 |---|---|---|
 | `l` | LogonAck | u8 shard count |
-| `z` | LogonRejected | u8 reason (1 = session already connected, 2 = bad logon) |
+| `z` | LogonRejected | u8 reason (1 = session already connected, 2 = bad logon, 3 = account owned by another gateway) |
 | `h` | Heartbeat | — |
 | `r` | Report | u8 shard, i64 exec-reports offset, engine output (canonical encoding, tag included; `spec/digest.md` §2) |
 | `b` | Busy | i64 clOrdId: the order never reached the log |
+| `j` | RiskRejected | i64 clOrdId, u8 reason (1 max order qty, 2 max notional, 3 max open orders, 4 max position, 5 blocked by the kill switch): the order never reached the log |
 | `w` | Watermark | u8 shard, i64 offset: everything up to and including this offset has been delivered |
 
 ## 4. Session rules
@@ -58,6 +59,12 @@ Prices are `i64` with 4 implied decimals. Symbols are 8 ASCII bytes, right-padde
 5. **Busy:** retry with a **new** clOrdId and record the link. Reusing the old one would be ignored as a duplicate. The replayer keeps an alias from the old clOrdId to the new one, so later cancels and replaces that reference the old id are rewritten before sending.
 6. **Heartbeats:** the client sends one at least every second. The gateway sends one after 1 s without writes, and closes the connection after 3 s with no inbound bytes.
 7. **One connection per session:** a second logon for a connected session gets `LogonRejected(1)`.
+8. **Gateways and ownership:** each account is owned by one gateway at a time (a lease in Postgres, judged by the database clock).
+   - A logon to a gateway that doesn't own the account waits up to ownership TTL + 2 s for the other gateway's lease to lapse, then takes the account over.
+   - On takeover, it rebuilds the account's risk state from the risk service's snapshot plus a catch-up from the log. Only then does it acknowledge the logon.
+   - If the owner is still alive, the logon gets `LogonRejected(3)`.
+   - The replayer starts each session at its home gateway (`(session − 1) mod n`) and fails over to the others, preferring whichever gateway last accepted it.
+9. **Backpressure:** when a session has more than 10,000 orders without a response, the gateway stops reading its socket until fewer than 5,000 remain (Netty `autoRead`).
 
 ## 5. Ordering guarantee
 

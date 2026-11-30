@@ -1,0 +1,10 @@
+{"scenario":"2","run":1,"shard":1,"victim":"engine-1a","variant":"hook-open-transaction","faultDelaySec":20,"failoverMs":4727,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":2,"shard":1,"victim":"engine-1b","variant":"docker-pause","faultDelaySec":16,"failoverMs":3288,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":3,"shard":0,"victim":"engine-0a","variant":"hook-open-transaction","faultDelaySec":16,"failoverMs":3179,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":4,"shard":1,"victim":"engine-1b","variant":"docker-pause","faultDelaySec":27,"failoverMs":4424,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":5,"shard":1,"victim":"engine-1b","variant":"hook-open-transaction","faultDelaySec":30,"failoverMs":3368,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":6,"shard":0,"victim":"engine-0b","variant":"docker-pause","faultDelaySec":21,"failoverMs":3444,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":7,"shard":1,"victim":"engine-1b","variant":"hook-open-transaction","faultDelaySec":35,"failoverMs":3322,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":8,"shard":0,"victim":"engine-0b","variant":"docker-pause","faultDelaySec":28,"failoverMs":3363,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":9,"shard":1,"victim":"engine-1a","variant":"hook-open-transaction","faultDelaySec":14,"failoverMs":3168,"noResponse":0,"verify":"pass"}
+{"scenario":"2","run":10,"shard":0,"victim":"engine-0b","variant":"docker-pause","faultDelaySec":39,"failoverMs":7452,"noResponse":0,"verify":"pass"}

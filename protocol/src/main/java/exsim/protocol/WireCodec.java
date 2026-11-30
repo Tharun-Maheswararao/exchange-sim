@@ -51,6 +51,7 @@ public final class WireCodec {
                 r.output().encode(body);
             }
             case Busy b -> body.u8('b').i64(b.clOrdId());
+            case Wire.RiskRejected j -> body.u8('j').i64(j.clOrdId()).u8(j.reason());
             case Watermark w -> body.u8('w').u8(w.shard()).i64(w.offset());
         }
         if (body.length() > MAX_FRAME) {
@@ -84,6 +85,7 @@ public final class WireCodec {
             case 'z' -> new LogonRejected(r.u8());
             case 'r' -> new Report(r.u8(), r.i64(), OutputCodec.decode(r));
             case 'b' -> new Busy(r.i64());
+            case 'j' -> new Wire.RiskRejected(r.i64(), r.u8());
             case 'w' -> new Watermark(r.u8(), r.i64());
             default -> throw new IllegalArgumentException("unknown message type " + type);
         };

@@ -59,8 +59,9 @@ public final class Verifier {
     record Result(String check, boolean pass, String detail) {
     }
 
-    private record Status(String endpoint, int shard, String role, long lastOffset, String chain, String stateDigest,
-                          long divergence, long verified, long fenced, long stepDowns, long promotions) {
+    private record Status(String endpoint, int shard, String role, long lastOffset, long publishedUpTo, String chain,
+                          String stateDigest, long divergence, long verified, long fenced, long stepDowns,
+                          long promotions) {
     }
 
     private final Map<String, String> opts;
@@ -151,9 +152,14 @@ public final class Verifier {
         checkOneResponsePerRequest(orders, committed);
         checkTerminalStates(committed);
         checkNoDuplicateFills(committed);
+        checkSinks(committed);
         Map<Integer, GoldenEngine> golden = checkHashHistory(orders, committed);
         checkFinalState(golden, statuses);
         checkAbortedHidden(replay, abortedOffsets, statuses);
+        checkClientView(replay, orders, committed);
+        if (opts.containsKey("killed-account")) {
+            checkKillSwitch(Long.parseLong(opts.get("killed-account")), orders, committed);
+        }
         checkNoLiveDivergence(statuses);
 
         boolean pass = results.stream().allMatch(Result::pass);
@@ -199,7 +205,7 @@ public final class Verifier {
         List<String> responses = Files.readAllLines(replay.resolve("responses.csv"));
         for (String line : responses.subList(1, responses.size())) {
             String[] f = line.split(",");
-            if (f[2].equals("Busy")) {
+            if (f[2].equals("Busy") || f[2].equals("RiskRejected")) {
                 busy.add(f[0] + "/" + f[1]);
             }
         }
@@ -216,7 +222,7 @@ public final class Verifier {
                 example = key;
             }
         }
-        add("1 no lost orders", lost == 0, String.format("%,d sent, %,d in the log or answered Busy, %,d lost%s", sent,
+        add("1 no lost orders", lost == 0, String.format("%,d sent, %,d in the log or rejected at the gateway, %,d lost%s", sent,
                 sent - lost, lost, lost > 0 ? " (e.g. " + example + ")" : ""));
     }
 
@@ -336,6 +342,94 @@ public final class Verifier {
         add("3 no duplicate fills (Kafka)", dups == 0, String.format("%,d fills, %,d duplicates", fills, dups));
     }
 
+    // Check 4 -------------------------------------------------------------------------------------
+
+    /** Postgres sinks match Kafka: positions (risk service) and fills (md/query service). */
+    private void checkSinks(Map<Integer, List<ConsumerRecord<byte[], byte[]>>> committed) throws Exception {
+        String url = opts.getOrDefault("pg", "jdbc:postgresql://localhost:5432/exsim");
+        Map<String, Long> kafkaPositions = new TreeMap<>();
+        Set<String> kafkaFills = new HashSet<>();
+        Map<Integer, Long> needed = new TreeMap<>();
+        for (Map.Entry<Integer, List<ConsumerRecord<byte[], byte[]>>> e : committed.entrySet()) {
+            List<ConsumerRecord<byte[], byte[]>> recs = e.getValue();
+            needed.put(e.getKey(), recs.isEmpty() ? 0 : recs.get(recs.size() - 1).offset() + 1);
+            for (ConsumerRecord<byte[], byte[]> r : recs) {
+                if (ExecRecord.decode(r.value()) instanceof ExecRecord.Report rep && rep.output() instanceof Fill f) {
+                    kafkaPositions.merge(f.sessionId() + "/" + f.symbol(),
+                            f.side() == exsim.core.model.Side.BUY ? f.qty() : -f.qty(), Long::sum);
+                    kafkaFills.add(e.getKey() + "/" + rep.srcOffset() + "/" + f.matchSeq() + "/"
+                            + (f.aggressor() ? "A" : "P"));
+                }
+            }
+        }
+        kafkaPositions.values().removeIf(v -> v == 0);
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(url, "exsim", "exsim-dev-only")) {
+            boolean positionsCaughtUp = awaitSink(c, "risk-positions", needed);
+            Map<String, Long> pgPositions = new TreeMap<>();
+            try (var rs = c.createStatement().executeQuery("SELECT account, symbol, qty FROM positions WHERE qty <> 0")) {
+                while (rs.next()) {
+                    pgPositions.put(rs.getLong(1) + "/" + rs.getString(2), rs.getLong(3));
+                }
+            }
+            long openOrders;
+            try (var rs = c.createStatement().executeQuery("SELECT count(*) FROM open_orders")) {
+                rs.next();
+                openOrders = rs.getLong(1);
+            }
+            add("4a positions sink = Kafka", positionsCaughtUp && pgPositions.equals(kafkaPositions) && openOrders == 0,
+                    String.format("%,d account/symbol positions in Postgres vs %,d from Kafka fills (%s), "
+                                    + "%d open orders left after EndOfDay%s", pgPositions.size(), kafkaPositions.size(),
+                            pgPositions.equals(kafkaPositions) ? "equal" : "DIFFERENT", openOrders,
+                            positionsCaughtUp ? "" : "; sink did not catch up"));
+
+            if (Boolean.parseBoolean(opts.getOrDefault("check-fills-sink", "true"))) {
+                boolean fillsCaughtUp = awaitSink(c, "md-fills", needed);
+                Set<String> pgFills = new HashSet<>();
+                try (var rs = c.createStatement().executeQuery("SELECT fill_id FROM fills")) {
+                    while (rs.next()) {
+                        pgFills.add(rs.getString(1));
+                    }
+                }
+                Set<String> missing = new HashSet<>(kafkaFills);
+                missing.removeAll(pgFills);
+                Set<String> extra = new HashSet<>(pgFills);
+                extra.removeAll(kafkaFills);
+                add("4b fills sink = Kafka", fillsCaughtUp && missing.isEmpty() && extra.isEmpty(),
+                        String.format("%,d fills in Postgres, %,d in Kafka, %,d missing, %,d extra%s", pgFills.size(),
+                                kafkaFills.size(), missing.size(), extra.size(),
+                                fillsCaughtUp ? "" : "; sink did not catch up"));
+            }
+        }
+    }
+
+    /** Waits until a sink's stored offsets reach the end of the committed exec-reports. */
+    private boolean awaitSink(java.sql.Connection c, String consumer, Map<Integer, Long> needed) throws Exception {
+        long deadline = System.nanoTime() + 120_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            Map<Integer, Long> stored = new TreeMap<>();
+            try (var ps = c.prepareStatement(
+                    "SELECT topic_partition, next_offset FROM sink_offsets WHERE consumer = ?")) {
+                ps.setString(1, consumer);
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stored.put(rs.getInt(1), rs.getLong(2));
+                    }
+                }
+            }
+            boolean done = true;
+            for (Map.Entry<Integer, Long> e : needed.entrySet()) {
+                if (stored.getOrDefault(e.getKey(), 0L) < e.getValue()) {
+                    done = false;
+                }
+            }
+            if (done) {
+                return true;
+            }
+            LockSupport.parkNanos(500_000_000L);
+        }
+        return false;
+    }
+
     // Checks 5 and 6 ------------------------------------------------------------------------------
 
     private Map<Integer, GoldenEngine> checkHashHistory(Map<Integer, List<ConsumerRecord<byte[], byte[]>>> orders,
@@ -424,6 +518,86 @@ public final class Verifier {
         }
     }
 
+    // Check 9 -------------------------------------------------------------------------------------
+
+    /**
+     * Every session received exactly its committed reports: the (shard, offset) pairs in the
+     * client's report log equal those in exec-reports. Reports produced by EndOfDay are
+     * excluded: clients have disconnected by then.
+     */
+    private void checkClientView(Path replay, Map<Integer, List<ConsumerRecord<byte[], byte[]>>> orders,
+                                 Map<Integer, List<ConsumerRecord<byte[], byte[]>>> committed) throws IOException {
+        Map<Integer, Long> eod = new TreeMap<>();
+        for (Map.Entry<Integer, List<ConsumerRecord<byte[], byte[]>>> e : orders.entrySet()) {
+            for (ConsumerRecord<byte[], byte[]> r : e.getValue()) {
+                if (EventCodec.decode(r.value()) instanceof EndOfDay) {
+                    eod.putIfAbsent(e.getKey(), r.offset());
+                }
+            }
+        }
+        Set<String> expected = new HashSet<>();
+        for (Map.Entry<Integer, List<ConsumerRecord<byte[], byte[]>>> e : committed.entrySet()) {
+            long cutoff = eod.getOrDefault(e.getKey(), Long.MAX_VALUE);
+            for (ConsumerRecord<byte[], byte[]> r : e.getValue()) {
+                if (ExecRecord.decode(r.value()) instanceof ExecRecord.Report rep && rep.srcOffset() < cutoff) {
+                    long session = exsim.protocol.OutputCodec.sessionOf(rep.output());
+                    if (session >= 0) {
+                        expected.add(session + "/" + e.getKey() + "/" + r.offset());
+                    }
+                }
+            }
+        }
+        Set<String> received = new HashSet<>();
+        long duplicates = 0;
+        List<String> lines = Files.readAllLines(replay.resolve("reports.csv"));
+        for (String line : lines.subList(1, lines.size())) {
+            String[] f = line.split(",");
+            if (!received.add(f[0] + "/" + f[1] + "/" + f[2])) {
+                duplicates++;
+            }
+        }
+        Set<String> missing = new HashSet<>(expected);
+        missing.removeAll(received);
+        Set<String> unexpected = new HashSet<>(received);
+        unexpected.removeAll(expected);
+        add("9 client view complete", missing.isEmpty() && unexpected.isEmpty() && duplicates == 0,
+                String.format("%,d reports owed to clients, %,d received, %,d missing, %,d unexpected, %,d delivered twice",
+                        expected.size(), received.size(), missing.size(), unexpected.size(), duplicates));
+    }
+
+    // Check 11 ------------------------------------------------------------------------------------
+
+    /** After an account's MassCancel, the gateways let none of its new orders into the log. */
+    private void checkKillSwitch(long account, Map<Integer, List<ConsumerRecord<byte[], byte[]>>> orders,
+                                 Map<Integer, List<ConsumerRecord<byte[], byte[]>>> committed) {
+        int massCancels = 0;
+        long lateOrders = 0;
+        long cancelled = 0;
+        for (Map.Entry<Integer, List<ConsumerRecord<byte[], byte[]>>> e : orders.entrySet()) {
+            long killedAt = -1;
+            for (ConsumerRecord<byte[], byte[]> r : e.getValue()) {
+                InputEvent ev = EventCodec.decode(r.value());
+                if (ev instanceof InputEvent.MassCancel m && m.scope() == InputEvent.MassCancel.Scope.ACCOUNT
+                        && m.id() == account && killedAt < 0) {
+                    killedAt = r.offset();
+                    massCancels++;
+                } else if (killedAt >= 0 && ev instanceof NewOrder o && o.account() == account) {
+                    lateOrders++;
+                }
+            }
+            for (ConsumerRecord<byte[], byte[]> r : committed.get(e.getKey())) {
+                if (ExecRecord.decode(r.value()) instanceof ExecRecord.Report rep && rep.srcOffset() == killedAt
+                        && rep.output() instanceof Cancelled) {
+                    cancelled++;
+                }
+            }
+        }
+        add("11 kill switch", massCancels == shards() && lateOrders == 0,
+                String.format("account %d: MassCancel on %d/%d shards cancelled %,d resting orders; "
+                        + "%,d new orders reached the log afterwards", account, massCancels, shards(), cancelled,
+                        lateOrders));
+    }
+
     // Check 10 ------------------------------------------------------------------------------------
 
     private void checkNoLiveDivergence(List<Status> statuses) {
@@ -447,7 +621,11 @@ public final class Verifier {
                 if (st != null) {
                     latest.put(ep, st);
                 }
-                if (st == null || st.lastOffset() != lastOffsets.getOrDefault(st.shard(), -1L)) {
+                // Applied is not enough: the outputs of the last event (EndOfDay's cancels) must be
+                // committed too. A failover during that transaction aborts it and the new primary
+                // commits it again, seconds later.
+                long last = st == null ? 0 : lastOffsets.getOrDefault(st.shard(), -1L);
+                if (st == null || st.lastOffset() != last || st.publishedUpTo() < last) {
                     done = false;
                 }
             }
@@ -483,7 +661,7 @@ public final class Verifier {
                 f.put(m.group(1), m.group(2).replace("\"", ""));
             }
             return new Status(endpoint, Integer.parseInt(f.get("shard")), f.get("role"), Long.parseLong(f.get("lastOffset")),
-                    f.get("chain"), f.get("stateDigest"), Long.parseLong(f.get("divergence")),
+                    Long.parseLong(f.get("publishedUpTo")), f.get("chain"), f.get("stateDigest"), Long.parseLong(f.get("divergence")),
                     Long.parseLong(f.get("checkpointsVerified")), Long.parseLong(f.get("fenced")),
                     Long.parseLong(f.get("stepDowns")), Long.parseLong(f.get("promotions")));
         } catch (IOException | RuntimeException e) {

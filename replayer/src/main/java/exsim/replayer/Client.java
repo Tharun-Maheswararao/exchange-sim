@@ -41,8 +41,7 @@ final class Client implements AutoCloseable {
     }
 
     final long sessionId;
-    private final String host;
-    private final int port;
+    private final List<InetSocketAddress> gateways;
     private final Stats stats;
 
     /**
@@ -63,38 +62,64 @@ final class Client implements AutoCloseable {
     private volatile boolean connected;
     private volatile boolean closing;
     private volatile CountDownLatch loggedOn;
+    private volatile boolean logonRejected;
     private volatile int shards;
+    private int preferred; // index of the gateway that last accepted this session
 
-    Client(String host, int port, long sessionId, Stats stats) throws IOException {
-        this(host, port, sessionId, stats, null);
+    Client(List<InetSocketAddress> gateways, long sessionId, Stats stats) throws IOException {
+        this(gateways, sessionId, stats, null);
     }
 
-    /** {@code resume} null: start live. Otherwise the next wanted offset per shard. */
-    Client(String host, int port, long sessionId, Stats stats, long[] resume) throws IOException {
-        this.host = host;
-        this.port = port;
+    /**
+     * {@code resume} null: start live. Otherwise the next wanted offset per shard. The home
+     * gateway is {@code (sessionId - 1) mod n}; the others are fallbacks.
+     */
+    Client(List<InetSocketAddress> gateways, long sessionId, Stats stats, long[] resume) throws IOException {
+        this.gateways = List.copyOf(gateways);
         this.sessionId = sessionId;
         this.stats = stats;
-        connect(resume == null ? new long[0] : resume);
+        this.preferred = (int) ((sessionId - 1) % gateways.size());
+        connectAny(resume == null ? new long[0] : resume);
     }
 
-    private void connect(long[] resume) throws IOException {
+    /** Tries the preferred gateway first, then the others. */
+    private void connectAny(long[] resume) throws IOException {
+        IOException last = null;
+        for (int i = 0; i < gateways.size(); i++) {
+            int idx = (preferred + i) % gateways.size();
+            try {
+                connect(gateways.get(idx), resume);
+                if (idx != preferred) {
+                    stats.count("gateway-failovers");
+                }
+                preferred = idx;
+                return;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last;
+    }
+
+    private void connect(InetSocketAddress gateway, long[] resume) throws IOException {
         Socket s = new Socket();
         s.setTcpNoDelay(true);
-        s.connect(new InetSocketAddress(host, port), 5_000);
+        s.connect(gateway, 2_000);
         socket = s;
         out = new BufferedOutputStream(s.getOutputStream(), 1 << 16);
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream(), 1 << 16));
         loggedOn = new CountDownLatch(1);
+        logonRejected = false;
         watermarks.clear();
         Thread reader = new Thread(() -> readLoop(s, in), "client-" + sessionId);
         reader.setDaemon(true);
         reader.start();
         write(new Wire.Logon(sessionId, new byte[WireCodec.CREDENTIAL_BYTES], resume));
         try {
-            if (!loggedOn.await(10, TimeUnit.SECONDS)) {
+            if (!loggedOn.await(15, TimeUnit.SECONDS) || logonRejected) {
                 s.close();
-                throw new IOException("no logon ack for session " + sessionId);
+                throw new IOException((logonRejected ? "logon rejected by " : "no logon ack from ") + gateway
+                        + " for session " + sessionId);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -181,7 +206,7 @@ final class Client implements AutoCloseable {
             try {
                 closeSocket();
                 long[] resume = nextWanted == null ? new long[0] : nextWanted.clone();
-                connect(resume);
+                connectAny(resume);
                 reconnects.incrementAndGet();
                 stats.count("reconnects");
                 awaitReplay();
@@ -263,9 +288,17 @@ final class Client implements AutoCloseable {
                         }
                         loggedOn.countDown();
                     }
-                    case Wire.LogonRejected r -> stats.count("logon-rejected");
+                    case Wire.LogonRejected r -> {
+                        stats.count("logon-rejected");
+                        logonRejected = true;
+                        loggedOn.countDown();
+                    }
                     case Wire.Report r -> onReport(r, now);
                     case Wire.Busy b -> onBusy(b);
+                    case Wire.RiskRejected j -> {
+                        stats.count("risk-rejected");
+                        complete(j.clOrdId(), now, "RiskRejected", -1, -1);
+                    }
                     case Wire.Watermark w -> {
                         long[] nw = nextWanted;
                         if (nw != null && w.shard() < nw.length) {

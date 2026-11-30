@@ -1,6 +1,6 @@
 # Distributed Exchange Simulator
 
-A small stock exchange built to be **provably correct under failure**. One day of real Nasdaq ITCH messages is replayed as client order flow, through a gateway with inline risk checks, into sharded, deterministic matching engines. Each shard runs a primary and a hot standby fenced by Kafka transactional producer epochs.
+A small stock exchange built to be **provably correct under failure**. One day of real Nasdaq ITCH messages is replayed as client order flow, through two gateways with inline risk checks, into sharded, deterministic matching engines. Each shard runs a primary and a hot standby fenced by Kafka transactional producer epochs.
 
 After every chaos test, a verifier proves:
 - no order was lost,
@@ -17,28 +17,52 @@ The full design and the week-by-week workplan are in [`docs/plan.md`](docs/plan.
 | Week 0: specs, repo, CI, Compose skeleton | Done |
 | Week 1: matching engine, golden model, hash chain, digests, snapshots | Done |
 | Week 2: protocol, gateway, Kafka engine node, replayer, end-to-end ITCH run | Done |
-| Week 3: hot standby, Postgres lease, Kafka fencing, promotion protocol, resend, verifier, chaos harness | Done; 30/30 chaos runs pass, 75 tests |
-| Week 4: snapshots, Postgres sinks, risk library and service, market data, remaining chaos scenarios | Next |
+| Week 3: hot standby, Postgres lease, Kafka fencing, promotion protocol, resend, verifier, chaos harness | Done; 30/30 chaos runs pass |
+| Week 4: snapshots, Postgres sinks, risk library and service, market data, account ownership, all 12 chaos scenarios | Done; 120/120 chaos runs pass, 92 tests |
+| Week 5: C++ feed handler (check 7), Grafana, latency breakdown, Kubernetes | Next |
 
-## Chaos results (Week 3)
+## Chaos results (Week 4)
 
-Each run uses a fresh stack (3 Kafka brokers, 2 shards × primary + hot standby, gateway, Postgres) and replays one ITCH minute (233,833 orders). It injects one fault at a random time on a random shard, then runs the verifier. Details: [`bench/results/2026-11-29-week3-chaos/`](bench/results/2026-11-29-week3-chaos/README.md).
+Every run uses a fresh stack:
+- 3 Kafka 4.2.1 brokers,
+- 2 shards, each a primary plus a hot standby,
+- two gateways,
+- the risk service,
+- the market data and query service,
+- Postgres.
 
-| Fault | Runs passed | Failover (median, max) |
-|---|---|---|
-| SIGKILL the primary, restart it | 10/10 | 3.4 s, 4.5 s |
-| Pause the primary past its lease (zombie) | 10/10 | 3.6 s, 3.7 s |
-| Lagging standby (paused 30 s), then SIGKILL the primary | 10/10 | 3.6 s, 5.1 s |
+Each run replays one ITCH minute (233,833 orders; 261,915 for scenario 5). It injects one fault at a random time on a random shard, then runs the verifier. Details: [`bench/results/2026-11-29-week4-chaos/`](bench/results/2026-11-29-week4-chaos/README.md).
 
-Across 7.0 million verified orders, the verifier found:
+| # | Fault | Passed | Measured |
+|---|---|---|---|
+| 1 | SIGKILL the primary, restart it | 10/10 | failover median 3.8 s, max 6.8 s |
+| 2 | Pause the primary past its lease (zombie) | 10/10 | failover median 3.4 s, max 7.5 s |
+| 3 | Network partition of the primary | 10/10 | failover median 3.8 s, max 7.2 s |
+| 4 | SIGKILL one Kafka broker | 10/10 | |
+| 5 | Rolling restart of all three brokers | 10/10 | |
+| 6 | SIGKILL a gateway | 10/10 | 160 account takeovers with risk rebuilt, 3,180 orders resent |
+| 7 | SIGKILL the market data / fills service | 10/10 | fills sink exact after restart |
+| 8 | SIGKILL the standby, cold restart | 10/10 | snapshot restore + catch-up median 0.28 s |
+| 9 | Slow market data subscriber | 10/10 | conflated, then disconnected; heap ≤ 90 MB |
+| 10 | Lagging standby, then SIGKILL the primary | 10/10 | failover median 5.7 s, max 8.6 s |
+| 11 | SIGKILL the risk service, then the kill switch | 10/10 | no double counting; 0 orders after MassCancel |
+| 12 | Postgres down 30 s | 10/10 | safe halt, then full recovery |
+
+Across 28.3 million verified orders and 3.0 million fills, the verifier found:
 - 0 lost orders,
 - 0 requests without exactly one response,
 - 0 duplicate fills,
-- 0 hash mismatches between any primary's checkpoints and the independent golden model,
-- every engine node (zombies and restarted nodes included) ending on the golden model's final state,
+- 0 differences between the Postgres sinks (positions, fills) and Kafka,
+- 0 mismatches between any committed checkpoint and the independent golden model (271,578 compared),
+- every engine node ending on the golden model's final state,
+- every client receiving exactly its reports,
 - no aborted record ever reaching a client.
 
-In the zombie runs, Kafka producer fencing stopped the woken primary 8 times out of 10. The other two were stopped by a commit timeout and by the node's own lease check. A gateway restart mid-replay also passed every check: all sessions reconnected and the clients resent their unanswered orders.
+Getting to 120/120 took three full suite runs. The first two each found a bug, both now fixed:
+- **A Kafka 4.1.0 bug** ([KAFKA-19999](https://issues.apache.org/jira/browse/KAFKA-19999)): a transaction stuck in PREPARE after a coordinator failover stalled a shard. Fixed by moving to Kafka 4.2.1.
+- **An EndOfDay transaction outlasting the lease:** EndOfDay is about 225k records in one transaction, and its commit caused a needless failover. Large transactions now renew the lease as they go.
+
+Neither bug broke a safety check. [Week 3's results](bench/results/2026-11-29-week3-chaos/README.md) cover scenarios 1, 2 and 10 on the earlier stack.
 
 ## End-to-end run (Week 2)
 
@@ -72,23 +96,37 @@ The ITCH day of 30 Dec 2019, 10 symbols (AAPL, AMD, TSLA, NIO, MSFT, MU, FB, AMZ
   - The standby buffers outputs the primary hasn't published yet and compares every checkpoint with its own chain. On promotion it publishes the buffered outputs from the committed offset on.
   - A fenced or failed node steps down with its state intact.
   - `/status` and `/metrics` on each node.
-- **`gateway`:** Netty TCP server.
+- **`engine-node` snapshots:** standbys (or the primary, if no standby has) write canonical snapshots to a shared volume. A restarting node loads the newest one whose digest checks out, then replays the rest of the log.
+- **`gateway`:** Netty TCP server; two run side by side.
   - Logon, heartbeats, resume vector and watermarks.
   - One FIFO path per session into an idempotent producer.
-  - `Busy` instead of blocking when Kafka can't accept an order.
+  - `Busy` instead of blocking when Kafka can't accept an order. Backpressure pauses reading from a client with too many unanswered orders.
+  - Inline risk checks (`risk-lib`): quantity, notional, open orders, position, kill-switch block. Exposure is counted when an order is sent. Limits come from the compacted `risk-limits` topic.
+  - Account ownership through a Postgres lease. A gateway taking over an account rebuilds its risk state from the risk service's snapshot plus a log catch-up. A gateway that can't confirm ownership drops the account.
   - Exec reports routed back to sessions from a read-committed consumer.
+  - `/metrics`: sessions, owned accounts, outstanding orders, paused sessions, risk rejects.
+- **`risk-service`** (Spring Boot):
+  - Positions and open orders written to Postgres exactly once, with Kafka offsets stored in the same transaction.
+  - Account snapshots for gateway takeovers.
+  - Kill switch (block, then `MassCancel` through the log), halt/resume, end of day.
+- **`md-query-service`** (Spring Boot):
+  - Fills sink, exactly once.
+  - Order-level books rebuilt from `md-updates`, with snapshots in Postgres.
+  - An ITCH-style TCP feed with snapshot on join, conflation, then disconnect for slow subscribers ([`spec/md-feed.md`](spec/md-feed.md)).
+  - REST queries for fills and books.
 - **`replayer`:**
   - ITCH 5.0 parser and the ITCH → order mapping.
   - Open-loop sender with sent, response and report logs.
   - Reconnect with the resume vector and resend of unanswered orders; `Busy` retries with new clOrdIds.
   - Symbol `scan`, and a `resume-check` that verifies the gateway's resume path.
-- **`verifier`:** writes `EndOfDay`, then checks a run against the Kafka log, the client logs, engine status and an independent golden replay (`chaos/README.md` lists the checks).
-- **`chaos/run.sh`:** randomized fault injection (scenarios 1, 2 and 10 so far) with a fresh stack per run.
-- **Tests (75):**
+- **`verifier`:** writes `EndOfDay`, then checks a run against the Kafka log, the client logs, both Postgres sinks, engine status and an independent golden replay (`chaos/README.md` lists the checks).
+- **`chaos/run.sh`:** randomized fault injection for all 12 scenarios, with a fresh stack per run.
+- **Tests (92):**
   - 36 spec scenarios on both engines.
   - Differential tests over more than a million random events.
   - Coverage, determinism and snapshot tests.
-  - Codec round trips, gateway session and ordering tests, ITCH parsing tests.
+  - Codec round trips, gateway session, ordering, risk-reject and backpressure tests, ITCH parsing tests.
+  - Risk book tests, snapshot store tests, market data book tests.
   - Engine-node batching tests, plus the four promotion boundary tests (X = C−5, C−1, C, C+5).
 
 ## Build and test
@@ -107,7 +145,7 @@ Requires Docker and an ITCH 5.0 file (for example from Nasdaq's public samples).
 ITCH=/path/to/12302019.NASDAQ_ITCH50 bench/replay-run.sh build/replay --symbols AAPL,MSFT,NVDA --minutes 1
 ```
 
-This builds the services, starts a fresh stack (3 KRaft brokers, a primary and standby per shard, gateway, Postgres), replays, and prints a summary. After it finishes, verify the run, check the resume path, then stop the stack:
+This builds the services, starts a fresh stack (3 KRaft brokers, a primary and standby per shard, two gateways, the risk and market data services, Postgres), replays, and prints a summary. After it finishes, verify the run, check the resume path, then stop the stack:
 
 ```bash
 verifier/build/install/verifier/bin/verifier end-of-day
@@ -140,8 +178,11 @@ spec/            matching rules, encodings and digests, order entry protocol, IT
 engine-core/     book, matching, hash chain, digests, snapshots (no dependencies)
 golden/          reference engine and the cross-engine test suites
 protocol/        wire and Kafka codecs, shard mapping
-engine-node/     engine process: primary/standby roles, lease, fencing, promotion
-gateway/         Netty order gateway
+engine-node/     engine process: primary/standby roles, lease, fencing, promotion, snapshots
+risk-lib/        pre-trade risk checks and exposure accounting
+gateway/         Netty order gateway with risk checks and account ownership
+risk-service/    positions sink, limits, kill switch, halt/resume, end of day
+md-query-service/ fills sink, book rebuild, ITCH-style feed, REST queries
 replayer/        ITCH replayer, symbol scan, resume check
 verifier/        post-run correctness checks and the end-of-day tool
 chaos/           fault-injection harness
@@ -156,3 +197,4 @@ docs/            project plan and workplan
 - [`spec/digest.md`](spec/digest.md): byte-level encodings, hash chain, digests, snapshot format, Kafka record values.
 - [`spec/protocol.md`](spec/protocol.md): binary order entry protocol, resume and watermarks.
 - [`spec/itch-mapping.md`](spec/itch-mapping.md): ITCH message → client order mapping, divergence baseline, symbol choice.
+- [`spec/md-feed.md`](spec/md-feed.md): the market data feed: messages, snapshots, slow consumers, digest check.

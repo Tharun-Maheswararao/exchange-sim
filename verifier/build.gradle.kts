@@ -5,8 +5,9 @@ plugins {
 dependencies {
     implementation(project(":protocol"))
     implementation(project(":golden"))
-    implementation("org.apache.kafka:kafka-clients:4.1.0")
+    implementation("org.apache.kafka:kafka-clients:4.2.1")
     implementation("org.slf4j:slf4j-api:2.0.16")
+    runtimeOnly("org.postgresql:postgresql:42.7.4")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.16")
 }
 

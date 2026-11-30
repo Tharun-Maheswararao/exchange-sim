@@ -1,0 +1,10 @@
+{"scenario":"6","run":1,"shard":1,"victim":"gateway-b","variant":"gateway-sigkill-clients-move","faultDelaySec":21,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":2,"shard":0,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":3,"shard":1,"victim":"gateway-b","variant":"gateway-sigkill-clients-move","faultDelaySec":41,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":4,"shard":0,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":36,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":5,"shard":1,"victim":"gateway-b","variant":"gateway-sigkill-clients-move","faultDelaySec":10,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":6,"shard":0,"victim":"gateway-b","variant":"gateway-sigkill-clients-move","faultDelaySec":18,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":7,"shard":1,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":8,"shard":1,"victim":"gateway-b","variant":"gateway-sigkill-clients-move","faultDelaySec":29,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":9,"shard":1,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":42,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"6","run":10,"shard":1,"victim":"gateway-a","variant":"gateway-sigkill-clients-move","faultDelaySec":45,"failoverMs":-1,"noResponse":0,"verify":"pass"}

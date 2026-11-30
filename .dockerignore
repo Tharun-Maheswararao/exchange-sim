@@ -1,3 +1,5 @@
 *
 !engine-node/build/install/
 !gateway/build/install/
+!risk-service/build/install/
+!md-query-service/build/install/

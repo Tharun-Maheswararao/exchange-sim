@@ -23,7 +23,7 @@ import java.util.concurrent.locks.LockSupport;
  * <pre>
  *   replayer scan   --itch FILE [--until 10:00:00] [--top 20]
  *   replayer replay --itch FILE --symbols AAPL,MSFT [--start 09:30:00] [--minutes 5]
- *                   [--speed 1.0] [--ff-rate 20000] [--gateway localhost:7001]
+ *                   [--speed 1.0] [--ff-rate 20000] [--gateway localhost:7001,localhost:7002]
  *                   [--accounts 32] [--out build/replay]
  *   replayer resume-check [--session 1] [--shards 2] [--gateway localhost:7001] [--out build/replay]
  * </pre>
@@ -54,8 +54,58 @@ public final class Replayer {
                     Integer.parseInt(opts.getOrDefault("top", "20")));
             case "replay" -> replay(Path.of(require(opts, "itch")), opts);
             case "resume-check" -> resumeCheck(opts);
+            case "md-subscribe" -> mdSubscribe(opts);
             default -> throw new IllegalArgumentException("unknown mode " + args[0]);
         }
+    }
+
+    // ---- md-subscribe: read the market data feed, optionally slowly ---------------------
+
+    /**
+     * Connects to the market data feed and reads frames for {@code --seconds}. With
+     * {@code --sleep-ms} it sleeps that long after every {@code --frames-per-sleep} frames,
+     * simulating a slow consumer (chaos scenario 9).
+     */
+    static void mdSubscribe(Map<String, String> opts) throws Exception {
+        String[] hp = opts.getOrDefault("feed", "localhost:7100").split(":");
+        long seconds = Long.parseLong(opts.getOrDefault("seconds", "60"));
+        long sleepMs = Long.parseLong(opts.getOrDefault("sleep-ms", "0"));
+        int perSleep = Integer.parseInt(opts.getOrDefault("frames-per-sleep", "1"));
+        long frames = 0;
+        long snapshots = 0;
+        Map<Character, Long> types = new java.util.TreeMap<>();
+        String ending = "time limit reached";
+        long deadline = System.nanoTime() + seconds * 1_000_000_000L;
+        try (java.net.Socket s = new java.net.Socket(hp[0], Integer.parseInt(hp[1]));
+             java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(s.getInputStream()))) {
+            s.setSoTimeout(1_000);
+            byte[] msg = new byte[256];
+            while (System.nanoTime() < deadline) {
+                int len;
+                try {
+                    len = in.readUnsignedShort();
+                } catch (java.net.SocketTimeoutException e) {
+                    continue;
+                } catch (java.io.EOFException e) {
+                    ending = "disconnected by the server";
+                    break;
+                }
+                in.readFully(msg, 0, len);
+                frames++;
+                char type = (char) msg[0];
+                types.merge(type, 1L, Long::sum);
+                if (type == 'S' && msg[11] == 'R') {
+                    snapshots++;
+                }
+                if (sleepMs > 0 && frames % perSleep == 0) {
+                    Thread.sleep(sleepMs);
+                }
+            }
+        } catch (java.net.SocketException e) {
+            ending = "disconnected by the server (" + e.getMessage() + ")";
+        }
+        System.out.printf("md-subscribe: %,d frames, %d snapshots received, %s; by type %s%n", frames, snapshots,
+                ending, types);
     }
 
     // ---- resume-check: reconnect one session from offset 0 after a replay ---------------
@@ -65,7 +115,7 @@ public final class Replayer {
      * gateway replays exactly as many reports as the session received live.
      */
     static void resumeCheck(Map<String, String> opts) throws Exception {
-        String[] gw = opts.getOrDefault("gateway", "localhost:7001").split(":");
+        List<java.net.InetSocketAddress> gw = gateways(opts);
         long session = Long.parseLong(opts.getOrDefault("session", "1"));
         int shards = Integer.parseInt(opts.getOrDefault("shards", "2"));
         Path out = Path.of(opts.getOrDefault("out", "build/replay"));
@@ -81,7 +131,7 @@ public final class Replayer {
         }
         Path checkDir = Files.createDirectories(out.resolve("resume-check"));
         try (Stats stats = new Stats(checkDir)) {
-            Client c = new Client(gw[0], Integer.parseInt(gw[1]), session, stats, new long[shards]);
+            Client c = new Client(gw, session, stats, new long[shards]);
             long deadline = System.nanoTime() + 120_000_000_000L;
             // Watermarks are only sent once the session is live, i.e. after the replay.
             while (c.watermarks.size() < shards && System.nanoTime() < deadline) {
@@ -104,6 +154,16 @@ public final class Replayer {
             throw new IllegalArgumentException("missing --" + key);
         }
         return v;
+    }
+
+    /** {@code --gateway host:port[,host:port...]}; default: both local gateways. */
+    static List<java.net.InetSocketAddress> gateways(Map<String, String> opts) {
+        List<java.net.InetSocketAddress> list = new ArrayList<>();
+        for (String hp : opts.getOrDefault("gateway", "localhost:7001,localhost:7002").split(",")) {
+            String[] p = hp.trim().split(":");
+            list.add(new java.net.InetSocketAddress(p[0], Integer.parseInt(p[1])));
+        }
+        return list;
     }
 
     static long nanosOf(String hhmmss) {
@@ -172,7 +232,7 @@ public final class Replayer {
         long endNs = startNs + (long) (Double.parseDouble(opts.getOrDefault("minutes", "5")) * 60e9);
         double speed = Double.parseDouble(opts.getOrDefault("speed", "1.0"));
         double ffRate = Double.parseDouble(opts.getOrDefault("ff-rate", "20000"));
-        String[] gw = opts.getOrDefault("gateway", "localhost:7001").split(":");
+        List<java.net.InetSocketAddress> gw = gateways(opts);
         int accounts = Integer.parseInt(opts.getOrDefault("accounts", "32"));
         Path out = Path.of(opts.getOrDefault("out", "build/replay"));
         Files.createDirectories(out);
@@ -180,7 +240,7 @@ public final class Replayer {
         Stats stats = new Stats(out);
         Client[] clients = new Client[accounts + 1];
         for (int s = 1; s <= accounts; s++) {
-            clients[s] = new Client(gw[0], Integer.parseInt(gw[1]), s, stats);
+            clients[s] = new Client(gw, s, stats);
         }
         Thread heartbeats = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {

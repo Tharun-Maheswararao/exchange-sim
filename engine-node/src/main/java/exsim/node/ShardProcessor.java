@@ -31,8 +31,13 @@ public final class ShardProcessor {
     private final ChainHistory history = new ChainHistory(1 << 18);
 
     public ShardProcessor(int shard) {
+        this(shard, new MatchingEngine(shard));
+    }
+
+    /** Continues from a restored engine (cold restart from a snapshot). */
+    public ShardProcessor(int shard, MatchingEngine engine) {
         this.shard = shard;
-        this.engine = new MatchingEngine(shard);
+        this.engine = engine;
     }
 
     public MatchingEngine engine() {

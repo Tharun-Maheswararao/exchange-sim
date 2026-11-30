@@ -20,4 +20,15 @@ for topic in orders exec-reports md-updates; do
   done
 done
 
+# Per-account risk limits: compacted, one partition.
+for attempt in $(seq 1 60); do
+  if "$TOPICS_CMD" --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic risk-limits \
+      --partitions 1 --replication-factor 3 \
+      --config min.insync.replicas=2 --config cleanup.policy=compact >/dev/null 2>&1; then
+    echo "topic risk-limits ready"
+    break
+  fi
+  sleep 2
+done
+
 "$TOPICS_CMD" --bootstrap-server "$BOOTSTRAP" --describe

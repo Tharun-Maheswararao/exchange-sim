@@ -73,6 +73,13 @@ class CodecRoundTripTest {
     }
 
     @Test
+    void riskLimitsRoundTrip() {
+        RiskLimits l = new RiskLimits(1_000, 250_000, 50, 10_000, true);
+        assertEquals(l, RiskLimits.decode(l.encode()));
+        assertEquals(42L, RiskLimits.account(RiskLimits.key(42)));
+    }
+
+    @Test
     void checkpointRoundTrips() {
         ExecRecord cp = new ExecRecord.Checkpoint(12_345, 0xDEADBEEFCAFEL);
         assertEquals(cp, ExecRecord.decode(cp.encode()));
@@ -85,7 +92,8 @@ class CodecRoundTripTest {
                 new Wire.NewOrderMsg(7, "AAPL", Side.BUY, OrdType.IOC, 300, 1_234_500),
                 new Wire.CancelMsg(8, 7, "AAPL"), new Wire.ReplaceMsg(9, 7, "AAPL", 200, 1_234_600),
                 new Wire.LogonAck(4), new Wire.LogonRejected(Wire.LogonRejected.ALREADY_CONNECTED),
-                new Wire.Busy(10), new Wire.Watermark(3, 987_654));
+                new Wire.Busy(10), new Wire.Watermark(3, 987_654),
+                new Wire.RiskRejected(11, Wire.RiskRejected.MAX_POSITION));
         for (Wire m : messages) {
             byte[] frame = WireCodec.encode(m);
             assertEquals(frame.length - 2, (frame[0] & 0xFF) | (frame[1] & 0xFF) << 8, "length prefix");

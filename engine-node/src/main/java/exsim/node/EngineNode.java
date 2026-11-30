@@ -71,7 +71,7 @@ public final class EngineNode {
     private final ConsumerGroupMetadata group;
 
     // State (main thread only)
-    private final ShardProcessor processor;
+    private ShardProcessor processor;
     private final StandbyBuffer buffer;
     private final ArrayDeque<ExecRecord.Checkpoint> pendingCheckpoints = new ArrayDeque<>();
     private Role role = Role.STANDBY;
@@ -88,6 +88,17 @@ public final class EngineNode {
     private long lastPromotionEpochMs;
     private long txnCount;
     private long txnNanos;
+
+    // Snapshots and recovery
+    private SnapshotStore snapshots;
+    private long snapshotEveryEvents = 50_000;
+    private long snapshotIntervalNanos = 30_000_000_000L;
+    private long lastSnapshotOffset = -1;
+    private long lastSnapshotNanos;
+    private long snapshotsWritten;
+    private long restoredFrom = -1;
+    private long recoveryMs = -1;
+    private long startNanos;
 
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final AtomicReference<Status> status = new AtomicReference<>();
@@ -106,7 +117,7 @@ public final class EngineNode {
         this.elector = elector;
         this.ordersTp = new TopicPartition(Topics.ORDERS, shard);
         this.execTp = new TopicPartition(Topics.EXEC_REPORTS, shard);
-        this.group = new ConsumerGroupMetadata(groupId());
+        this.group = groupMetadata(groupId());
         this.processor = new ShardProcessor(shard);
         this.buffer = new StandbyBuffer(bufferCapacity);
     }
@@ -122,11 +133,27 @@ public final class EngineNode {
                 Integer.parseInt(env("BATCH_MAX_RECORDS", "2048")), Integer.parseInt(env("POLL_MS", "2")), ttl,
                 Long.parseLong(env("MAX_LAG_TO_ELECT", "10000")), Integer.parseInt(env("BUFFER_CAPACITY", "200000")),
                 Integer.parseInt(env("RETRY_BACKOFF_MS", "5")), Path.of(env("CHAOS_DIR", "/tmp")), elector);
+        String snapshotDir = env("SNAPSHOT_DIR", "");
+        if (!snapshotDir.isEmpty()) {
+            node.snapshots = new SnapshotStore(Path.of(snapshotDir), ordersTopicId(node.bootstrap), shard);
+            node.snapshotEveryEvents = Long.parseLong(env("SNAPSHOT_EVERY_EVENTS", "50000"));
+            node.snapshotIntervalNanos = Long.parseLong(env("SNAPSHOT_INTERVAL_MS", "30000")) * 1_000_000L;
+        }
         StatusServer server = new StatusServer(Integer.parseInt(env("STATUS_PORT", "9100")), node.status);
         try {
             node.run();
         } finally {
             server.close();
+        }
+    }
+
+    /** Kafka topic id of {@code orders}: changes whenever the topic is recreated. */
+    static String ordersTopicId(String bootstrap) throws Exception {
+        Properties p = new Properties();
+        p.put(org.apache.kafka.clients.admin.AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        try (org.apache.kafka.clients.admin.Admin admin = org.apache.kafka.clients.admin.Admin.create(p)) {
+            return admin.describeTopics(List.of(Topics.ORDERS)).allTopicNames().get(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .get(Topics.ORDERS).topicId().toString();
         }
     }
 
@@ -154,13 +181,28 @@ public final class EngineNode {
                 Thread.currentThread().interrupt();
             }
         }));
+        startNanos = System.nanoTime();
         try {
+            if (snapshots != null) {
+                snapshots.loadLatest().ifPresent(e -> {
+                    processor = new ShardProcessor(shard, e);
+                    restoredFrom = e.lastOffset();
+                    lastSnapshotOffset = restoredFrom;
+                });
+            }
             orders.assign(List.of(ordersTp));
             watcher.assign(List.of(execTp));
             watcher.seekToEnd(List.of(execTp));
-            publishedUpTo = committedOffset() - 1;
-            orders.seekToBeginning(List.of(ordersTp));
-            log.info("node {} for shard {} starting as STANDBY; published up to {}", nodeId, shard, publishedUpTo);
+            publishedUpTo = committedOffsetWithRetry() - 1;
+            if (restoredFrom >= 0) {
+                orders.seek(ordersTp, restoredFrom + 1);
+            } else {
+                orders.seekToBeginning(List.of(ordersTp));
+            }
+            lastSnapshotNanos = System.nanoTime();
+            log.info("node {} for shard {} starting as STANDBY; {}; published up to {}", nodeId, shard,
+                    restoredFrom >= 0 ? "restored from snapshot at offset " + restoredFrom : "replaying from offset 0",
+                    publishedUpTo);
 
             long lastStatus = 0;
             long lastLog = System.nanoTime();
@@ -175,6 +217,8 @@ public final class EngineNode {
                 } else {
                     maintainLease();
                 }
+                trackRecovery();
+                maybeSnapshot();
                 long now = System.nanoTime();
                 if (now - lastStatus > 1_000_000_000L) {
                     publishStatus();
@@ -228,6 +272,50 @@ public final class EngineNode {
             } else {
                 batch.forEach(buffer::add);
             }
+        }
+    }
+
+    /** Records how long a cold start took to catch up with the log. */
+    private void trackRecovery() {
+        if (recoveryMs >= 0) {
+            return;
+        }
+        OptionalLong lag = orders.currentLag(ordersTp);
+        if (lag.isPresent() && lag.getAsLong() <= 100) {
+            recoveryMs = (System.nanoTime() - startNanos) / 1_000_000;
+            log.info("caught up after {} ms ({}; now at offset {})", recoveryMs,
+                    restoredFrom >= 0 ? "from snapshot at offset " + restoredFrom : "full replay",
+                    processor.engine().lastOffset());
+        }
+    }
+
+    /**
+     * Every N events or T seconds. The standby writes snapshots; the primary only writes one
+     * when no node has written for twice the interval (no standby running).
+     */
+    private void maybeSnapshot() {
+        if (snapshots == null) {
+            return;
+        }
+        long applied = processor.engine().lastOffset();
+        long events = applied - lastSnapshotOffset;
+        long now = System.nanoTime();
+        boolean due = events >= snapshotEveryEvents || (events > 0 && now - lastSnapshotNanos > snapshotIntervalNanos);
+        if (applied < 0 || !due) {
+            return;
+        }
+        lastSnapshotNanos = now;
+        if (role == Role.PRIMARY && snapshots.newestAgeMillis() < 2 * snapshotIntervalNanos / 1_000_000) {
+            return; // a standby is taking snapshots
+        }
+        try {
+            long t0 = System.nanoTime();
+            snapshots.write(processor.engine());
+            lastSnapshotOffset = applied;
+            snapshotsWritten++;
+            log.info("snapshot at offset {} written in {} ms", applied, (System.nanoTime() - t0) / 1_000_000);
+        } catch (java.io.IOException e) {
+            log.warn("snapshot failed: {}", e.toString());
         }
     }
 
@@ -350,7 +438,8 @@ public final class EngineNode {
         ShardProcessor.Entry last = entries.get(entries.size() - 1);
         long t0 = System.nanoTime();
         try {
-            publisher.publish(entries, processor.checkpoint(last.srcOffset(), last.chain()), last.srcOffset() + 1);
+            publisher.publish(entries, processor.checkpoint(last.srcOffset(), last.chain()), last.srcOffset() + 1,
+                    this::keepLeaseDuringPublish);
             txnNanos += System.nanoTime() - t0;
             txnCount++;
         } catch (KafkaException e) {
@@ -360,6 +449,22 @@ public final class EngineNode {
             }
             stepDown(wasFenced ? "FENCED by a newer primary" : "publish failed: " + e, entries);
         }
+    }
+
+    /**
+     * Called by the publisher between chunks of a large transaction. Renews at the same
+     * cadence as the main loop. Safe for the same reason as the renewal in publishBatch:
+     * the database decides who holds the lease, and Kafka fencing decides who can commit.
+     */
+    private boolean keepLeaseDuringPublish() {
+        long now = System.nanoTime();
+        if (now >= nextLeaseAttempt) {
+            nextLeaseAttempt = now + leaseTtlMillis * 1_000_000L / 3;
+            if (elector.tryAcquire()) {
+                return true;
+            }
+        }
+        return elector.held();
     }
 
     private void stepDown(String reason, List<ShardProcessor.Entry> unpublished) {
@@ -383,6 +488,30 @@ public final class EngineNode {
         nextLeaseAttempt = System.nanoTime() + leaseTtlMillis * 1_000_000L / 3;
     }
 
+    /**
+     * The consumer uses assign() and never joins its group, so there is no live group metadata
+     * to pass to sendOffsetsToTransaction. The group-id-only form is the documented choice for
+     * that case; Kafka 4.2 marks the constructor for removal without a replacement yet.
+     */
+    @SuppressWarnings("removal")
+    private static ConsumerGroupMetadata groupMetadata(String groupId) {
+        return new ConsumerGroupMetadata(groupId);
+    }
+
+    /**
+     * Startup read of the committed offset. A broker restart or coordinator move can make one
+     * attempt time out; the node keeps trying instead of exiting.
+     */
+    private long committedOffsetWithRetry() {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return committedOffset();
+            } catch (org.apache.kafka.common.errors.TimeoutException e) {
+                log.warn("committed offset not available yet (attempt {}): {}", attempt, e.toString());
+            }
+        }
+    }
+
     private long committedOffset() {
         OffsetAndMetadata c = orders.committed(Set.of(ordersTp)).get(ordersTp);
         return c == null ? 0 : c.offset();
@@ -395,7 +524,8 @@ public final class EngineNode {
         status.set(new Status(shard, nodeId, role.name(), elector.held(), processor.engine().lastOffset(),
                 processor.engine().chainValue(), processor.engine().stateDigest(), publishedUpTo,
                 lag.isPresent() ? lag.getAsLong() : -1, buffer.size(), divergence, verified, unverifiable, promotions,
-                stepDowns, fenced, lastPromotionEpochMs, txnCount, txnCount == 0 ? 0 : txnNanos / 1e6 / txnCount));
+                stepDowns, fenced, lastPromotionEpochMs, txnCount, txnCount == 0 ? 0 : txnNanos / 1e6 / txnCount,
+                restoredFrom, recoveryMs, snapshotsWritten));
     }
 
     // ---- Kafka configuration -------------------------------------------------------------

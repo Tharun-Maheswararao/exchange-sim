@@ -24,7 +24,7 @@ x-kafka-env: &kafka-env
   KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
 
 x-kafka: &kafka
-  image: apache/kafka:4.1.0
+  image: apache/kafka:4.2.1
   restart: unless-stopped
 
 x-bootstrap: &bootstrap "kafka1:9092,kafka2:9092,kafka3:9092"
@@ -35,17 +35,40 @@ x-java-service: &java-service
     topics-init:
       condition: service_completed_successfully
 
+x-gateway-env: &gateway-env
+  SHARDS: "2"
+  BOOTSTRAP: "kafka1:9092,kafka2:9092,kafka3:9092"
+  PG_URL: "jdbc:postgresql://postgres:5432/exsim"
+  RISK_SERVICE_URL: "http://risk-service:8081"
+  OWNERSHIP_TTL_MS: ${OWNERSHIP_TTL_MS:-3000}
+  JAVA_OPTS: "-Xmx320m -XX:+UseZGC"
+
+# Gateways are not restarted automatically: chaos scenario 6 controls their lifecycle.
+x-gateway: &gateway
+  image: exsim/gateway:dev
+  restart: "no"
+  depends_on:
+    topics-init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+
 x-engine-env: &engine-env
   BOOTSTRAP: "kafka1:9092,kafka2:9092,kafka3:9092"
   PG_URL: "jdbc:postgresql://postgres:5432/exsim"
   LEASE_TTL_MS: ${LEASE_TTL_MS:-3000}
   BATCH_MAX_RECORDS: ${BATCH_MAX_RECORDS:-2048}
+  SNAPSHOT_DIR: ${SNAPSHOT_DIR-/snapshots}
+  SNAPSHOT_EVERY_EVENTS: ${SNAPSHOT_EVERY_EVENTS:-50000}
+  SNAPSHOT_INTERVAL_MS: ${SNAPSHOT_INTERVAL_MS:-30000}
   JAVA_OPTS: "-Xmx512m -XX:+UseZGC"
 
 # Engines are not restarted automatically: chaos tests control their lifecycle.
 x-engine: &engine
   image: exsim/engine-node:dev
   restart: "no"
+  volumes:
+    - snapshots:/snapshots # shared by both nodes of a shard (one directory per shard)
   depends_on:
     topics-init:
       condition: service_completed_successfully
@@ -84,7 +107,7 @@ services:
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka3:9092,EXTERNAL://localhost:39092
 
   topics-init:
-    image: apache/kafka:4.1.0
+    image: apache/kafka:4.2.1
     depends_on: [kafka1, kafka2, kafka3]
     restart: "no"
     entrypoint: ["/bin/bash", "/init/create-topics.sh"]
@@ -124,18 +147,62 @@ services:
     environment: {<<: *engine-env, SHARD: "1", NODE_NAME: engine-1b}
     ports: ["9104:9100"]
 
-  gateway:
-    <<: *java-service
+  # Two gateways. Each account is owned by one gateway at a time (Postgres lease); when a
+  # gateway dies, its clients move to the other one, which rebuilds their risk state.
+  gateway-a:
+    <<: *gateway
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
       args: {SERVICE: gateway}
-    image: exsim/gateway:dev
-    ports: ["7001:7001"]
+    ports: ["7001:7001", "9201:9200"]
+    environment: {<<: *gateway-env, GATEWAY_ID: gateway-a}
+
+  gateway-b:
+    <<: *gateway
+    pull_policy: never # image built by gateway-a
+    ports: ["7002:7001", "9202:9200"]
+    environment: {<<: *gateway-env, GATEWAY_ID: gateway-b}
+
+  risk-service:
+    <<: *java-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args: {SERVICE: risk-service}
+    image: exsim/risk-service:dev
+    restart: "no" # chaos scenario 11 controls its lifecycle
+    depends_on:
+      topics-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    ports: ["8081:8081"]
     environment:
-      SHARDS: "2"
       BOOTSTRAP: *bootstrap
-      JAVA_OPTS: "-Xmx384m -XX:+UseZGC"
+      SHARDS: "2"
+      PG_URL: "jdbc:postgresql://postgres:5432/exsim"
+      JAVA_OPTS: "-Xmx256m -XX:+UseSerialGC"
+
+  md-query-service:
+    <<: *java-service
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args: {SERVICE: md-query-service}
+    image: exsim/md-query-service:dev
+    restart: "no" # chaos scenario 7 controls its lifecycle
+    depends_on:
+      topics-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    ports: ["8082:8082", "7100:7100"]
+    environment:
+      BOOTSTRAP: *bootstrap
+      SHARDS: "2"
+      PG_URL: "jdbc:postgresql://postgres:5432/exsim"
+      JAVA_OPTS: "-Xmx256m -XX:+UseSerialGC"
 
   postgres:
     image: postgres:17
@@ -162,3 +229,6 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports: ["9090:9090"]
+
+volumes:
+  snapshots:

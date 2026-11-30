@@ -1,0 +1,10 @@
+{"scenario":"10","run":1,"shard":0,"victim":"engine-0b","variant":"lagging-standby","faultDelaySec":5,"failoverMs":5619,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":2,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":12,"failoverMs":8196,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":3,"shard":0,"victim":"engine-0a","variant":"lagging-standby","faultDelaySec":6,"failoverMs":3649,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":4,"shard":0,"victim":"engine-0b","variant":"lagging-standby","faultDelaySec":13,"failoverMs":2717,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":5,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":10,"failoverMs":6321,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":6,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":14,"failoverMs":3164,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":7,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":5,"failoverMs":3914,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":8,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":7,"failoverMs":6092,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":9,"shard":1,"victim":"engine-1a","variant":"lagging-standby","faultDelaySec":11,"failoverMs":5879,"noResponse":0,"verify":"pass"}
+{"scenario":"10","run":10,"shard":1,"victim":"engine-1b","variant":"lagging-standby","faultDelaySec":5,"failoverMs":8582,"noResponse":0,"verify":"pass"}
