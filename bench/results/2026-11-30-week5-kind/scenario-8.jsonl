@@ -1,0 +1,1 @@
+{"scenario":"8","target":"kind","run":1,"shard":1,"victim":"engine-1-1","variant":"standby-cold-restart","faultDelaySec":29,"failoverMs":-1,"noResponse":0,"recoveryMs":972,"restoredFromOffset":50062,"verify":"pass"}

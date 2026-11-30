@@ -1,0 +1,1 @@
+{"scenario":"5","target":"kind","run":1,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":18,"failoverMs":-1,"noResponse":0,"verify":"pass"}

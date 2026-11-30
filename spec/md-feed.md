@@ -1,6 +1,6 @@
 # Market data feed
 
-**Status:** implemented in Week 4 (`md-query-service`: `FeedCodec`, `BookState`, `BookKeeper`). The C++ ITCH feed handler consumes it in Week 5.
+**Status:** implemented in Week 4 (`md-query-service`: `FeedCodec`, `BookState`, `BookKeeper`). Consumed since Week 5 by the C++ feed handler (`integration/feed-handler`), the fourth party in verifier check 7.
 
 ## 1. Transport
 
@@ -61,4 +61,4 @@ XXH64( stock[8] ‖ for each resting order, BUY before SELL, best price first, t
        u8 side (1 = BUY, 2 = SELL) ‖ i64 price ‖ i64 order reference ‖ i64 shares )   (little-endian)
 ```
 
-It should equal the `G` value. The market data service does this check itself (`/feed` reports `digestMatches` and `digestMismatches`). The C++ feed handler will do it too, which makes it the fourth independent party in the book comparison (plan 9.3).
+It should equal the `G` value. The market data service does this check itself (`/feed` reports `digestMatches` and `digestMismatches`). The C++ feed handler does it with both of its books and writes the results for verifier check 7, which makes it the fourth independent party in the book comparison (plan 9.3).

@@ -36,6 +36,12 @@ mkdir -p "$RESULTS"
 COMPOSE=(docker compose --progress quiet -f deploy/compose/docker-compose.yml)
 
 ./gradlew installDist -q --console=plain || exit 1
+# The C++ feed handler (check 7): built on itch_feed_handler's books. FH_SOURCE_DIR may
+# point at a local checkout; otherwise CMake fetches the pinned commit.
+FEED_HANDLER=build/feed-handler/exsim_subscriber
+cmake -S integration/feed-handler -B build/feed-handler ${FH_SOURCE_DIR:+-DFH_SOURCE_DIR="$FH_SOURCE_DIR"} \
+  > /dev/null || exit 1
+cmake --build build/feed-handler -j 4 > /dev/null || exit 1
 
 port_of() {
   case "$1" in engine-0a) echo 9101 ;; engine-0b) echo 9102 ;; engine-1a) echo 9103 ;; engine-1b) echo 9104 ;; esac
@@ -85,6 +91,12 @@ for run in $(seq 1 "$RUNS"); do
   rm -rf "$OUT"; mkdir -p "$OUT"
   echo "--- scenario $SCENARIO run $run/$RUNS"
   if ! reset_stack; then echo "stack did not start"; continue; fi
+
+  # Subscribes before the first order and stays on the feed all day, reconnecting if the
+  # feed service restarts. Exits by itself after EndOfDay on every shard.
+  "$FEED_HANDLER" --port 7100 --shards 2 --out "$OUT/feed-digests.json" --max-seconds 900 \
+    > "$OUT/feed-handler.log" 2>&1 &
+  FEED_PID=$!
 
   replayer/build/install/replayer/bin/replayer replay --itch "$ITCH" --symbols "$SYMBOLS" \
     --minutes "$MINUTES" --out "$OUT" > "$OUT/replay.log" 2>&1 &
@@ -216,9 +228,13 @@ for run in $(seq 1 "$RUNS"); do
 
   wait "$REPLAY_PID"
   NO_RESPONSE=$(sed -n 's/^no response: *\([0-9,]*\).*/\1/p' "$OUT/replay.log" | tr -d ,)
-  verifier/build/install/verifier/bin/verifier end-of-day > /dev/null
+  verifier/build/install/verifier/bin/verifier end-of-day > "$OUT/end-of-day.log" 2>&1
+  # The feed handler exits once the EndOfDay digests and cancels have arrived.
+  for _ in $(seq 1 120); do kill -0 "$FEED_PID" 2>/dev/null || break; sleep 1; done
+  kill "$FEED_PID" 2>/dev/null; wait "$FEED_PID" 2>/dev/null
   # shellcheck disable=SC2086
   verifier/build/install/verifier/bin/verifier check --replay "$OUT" --expect-fencing "$EXPECT_FENCING" $VERIFY_ARGS \
+    --feed-digests "$OUT/feed-digests.json" \
     > "$OUT/verify.log" 2>&1
   VERIFY=$([ $? -eq 0 ] && echo pass || echo fail)
   if [ "$SCENARIO" = 9 ]; then

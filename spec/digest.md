@@ -130,4 +130,4 @@ Every value starts with `i64 srcOffset`: the `orders` offset that produced it.
   - BookDigest goes to both topics.
 - **ChainCheckpoint:** `i64 lastSrcOffset ‖ u8 40 ‖ i64 chain`. It is the last record of every primary transaction, on `exec-reports`.
 
-The engine copies header `gw-ns` from the input and adds `eng-ns`, its publish time. Both are telemetry and never hashed.
+The engine copies header `gw-ns` from the input and adds `poll-ns` (when it polled the input's batch) and `eng-ns` (its publish time). All three are telemetry and never hashed. The gateway uses them to split each request's latency into stages (`gateway/StageLatency`, served on `/stages` and `/metrics`).

@@ -31,3 +31,17 @@ jobs:
         with:
           name: test-reports
           path: "**/build/reports/tests/"
+
+  feed-handler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C++ feed handler (fetches itch_feed_handler at the pinned commit)
+        run: |
+          cmake -S integration/feed-handler -B build/feed-handler
+          cmake --build build/feed-handler -j 4
+
+      - name: Test against the Java digest values
+        run: ctest --test-dir build/feed-handler --output-on-failure

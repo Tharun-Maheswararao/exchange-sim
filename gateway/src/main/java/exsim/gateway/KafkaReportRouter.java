@@ -12,6 +12,7 @@ import exsim.protocol.OutputCodec;
 import exsim.protocol.Topics;
 import exsim.protocol.Wire;
 import exsim.risk.RiskBook;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,8 +27,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -150,12 +153,15 @@ final class KafkaReportRouter implements Delivery, Runnable {
             log.info("routing exec reports from {} partitions", partitions.size());
             long lastWatermark = System.nanoTime();
             Set<Session> touched = new HashSet<>();
+            List<long[]> timings = new ArrayList<>(); // gateway, poll, engine ns of this poll's direct responses
             while (running) {
                 Runnable task;
                 while ((task = control.poll()) != null) {
                     task.run();
                 }
-                for (ConsumerRecord<byte[], byte[]> rec : consumer.poll(Duration.ofMillis(20))) {
+                ConsumerRecords<byte[], byte[]> polled = consumer.poll(Duration.ofMillis(20));
+                long consumeNs = StageLatency.epochNanos();
+                for (ConsumerRecord<byte[], byte[]> rec : polled) {
                     if (!(ExecRecord.decode(rec.value()) instanceof ExecRecord.Report rep)) {
                         continue;
                     }
@@ -178,6 +184,10 @@ final class KafkaReportRouter implements Delivery, Runnable {
                     if (st.live) {
                         deliver(st.session, w);
                         touched.add(st.session);
+                        if (isDirectResponse(rep.output())) {
+                            timings.add(new long[] {header(rec, Topics.HDR_GATEWAY_NS), header(rec, Topics.HDR_POLL_NS),
+                                    header(rec, Topics.HDR_ENGINE_NS)});
+                        }
                     } else {
                         st.buffer.add(w);
                     }
@@ -201,11 +211,23 @@ final class KafkaReportRouter implements Delivery, Runnable {
                     s.flush();
                 }
                 touched.clear();
+                if (!timings.isEmpty()) {
+                    long flushNs = StageLatency.epochNanos();
+                    for (long[] t : timings) {
+                        StageLatency.GLOBAL.recordResponse(t[0], t[1], t[2], consumeNs, flushNs);
+                    }
+                    timings.clear();
+                }
             }
         } finally {
             consumer.close();
             replays.shutdownNow();
         }
+    }
+
+    private static long header(ConsumerRecord<byte[], byte[]> rec, String name) {
+        Header h = rec.headers().lastHeader(name);
+        return h == null || h.value().length != 8 ? 0 : ByteBuffer.wrap(h.value()).getLong();
     }
 
     private long[] positions() {

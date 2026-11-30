@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -249,7 +250,11 @@ public final class EngineNode {
 
     private void pollOrders() {
         List<ShardProcessor.Entry> batch = new ArrayList<>();
-        for (ConsumerRecord<byte[], byte[]> rec : orders.poll(pollTimeout).records(ordersTp)) {
+        ConsumerRecords<byte[], byte[]> polled = orders.poll(pollTimeout);
+        if (!polled.isEmpty()) {
+            processor.polledAt(ShardProcessor.epochNanos());
+        }
+        for (ConsumerRecord<byte[], byte[]> rec : polled.records(ordersTp)) {
             if (role == Role.PRIMARY) {
                 if (rec.offset() < resumeAt) {
                     processor.replay(rec); // catching up to C after promotion: already published
@@ -525,7 +530,7 @@ public final class EngineNode {
                 processor.engine().chainValue(), processor.engine().stateDigest(), publishedUpTo,
                 lag.isPresent() ? lag.getAsLong() : -1, buffer.size(), divergence, verified, unverifiable, promotions,
                 stepDowns, fenced, lastPromotionEpochMs, txnCount, txnCount == 0 ? 0 : txnNanos / 1e6 / txnCount,
-                restoredFrom, recoveryMs, snapshotsWritten));
+                restoredFrom, recoveryMs, snapshotsWritten, processor.endOfDayDigest()));
     }
 
     // ---- Kafka configuration -------------------------------------------------------------

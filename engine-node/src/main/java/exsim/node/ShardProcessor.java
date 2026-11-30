@@ -29,6 +29,10 @@ public final class ShardProcessor {
     private final int shard;
     private final MatchingEngine engine;
     private final ChainHistory history = new ChainHistory(1 << 18);
+    /** The book digests this node computed at its last EndOfDay (null before any). */
+    private volatile Output.BookDigest endOfDayDigest;
+    /** When the batch being applied was polled (epoch ns); 0 if unknown. Telemetry only. */
+    private long polledNs;
 
     public ShardProcessor(int shard) {
         this(shard, new MatchingEngine(shard));
@@ -48,16 +52,35 @@ public final class ShardProcessor {
         return history;
     }
 
+    /** Records when the next records were polled from Kafka (stage latency header). */
+    public void polledAt(long epochNanos) {
+        polledNs = epochNanos;
+    }
+
+    /** The per-symbol book digests from this node's own last EndOfDay, or null. */
+    public Output.BookDigest endOfDayDigest() {
+        return endOfDayDigest;
+    }
+
     /** Applies a record whose outputs were already published. */
     public void replay(ConsumerRecord<byte[], byte[]> record) {
-        engine.apply(record.offset(), EventCodec.decode(record.value()));
+        remember(engine.apply(record.offset(), EventCodec.decode(record.value())));
         history.put(record.offset(), engine.chainValue());
+    }
+
+    private void remember(List<Output> outputs) {
+        for (Output o : outputs) {
+            if (o instanceof Output.BookDigest d) {
+                endOfDayDigest = d;
+            }
+        }
     }
 
     /** Applies a record and returns its output records, routed by topic. */
     public Entry apply(ConsumerRecord<byte[], byte[]> rec) {
         InputEvent event = EventCodec.decode(rec.value());
         List<Output> outputs = engine.apply(rec.offset(), event);
+        remember(outputs);
         history.put(rec.offset(), engine.chainValue());
         Header gw = rec.headers().lastHeader(Topics.HDR_GATEWAY_NS);
         long engineNs = epochNanos();
@@ -99,6 +122,9 @@ public final class ShardProcessor {
         RecordHeaders headers = new RecordHeaders();
         if (gw != null) {
             headers.add(gw);
+        }
+        if (polledNs > 0) {
+            headers.add(Topics.HDR_POLL_NS, longBytes(polledNs));
         }
         headers.add(Topics.HDR_ENGINE_NS, longBytes(engineNs));
         return new ProducerRecord<>(topic, shard, key, value, headers);

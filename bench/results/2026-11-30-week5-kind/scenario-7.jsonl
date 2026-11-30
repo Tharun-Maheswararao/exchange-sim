@@ -1,0 +1,1 @@
+{"scenario":"7","target":"kind","run":1,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":40,"failoverMs":-1,"noResponse":0,"verify":"pass"}

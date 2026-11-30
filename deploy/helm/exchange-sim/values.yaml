@@ -1,0 +1,82 @@
+# Exchange simulator on Kubernetes. Defaults suit a single-node kind cluster
+# (deploy/kind/README.md); the same chart targets EKS with different values.
+
+shards: 2
+
+images:
+  # Built by `docker compose build` (or deploy/kind/up.sh) and loaded into the cluster.
+  engine: exsim/engine-node:dev
+  gateway: exsim/gateway:dev
+  riskService: exsim/risk-service:dev
+  mdQueryService: exsim/md-query-service:dev
+  pullPolicy: IfNotPresent
+
+# Kafka is run by the Strimzi operator (installed separately, see deploy/kind/up.sh):
+# 3 combined broker/controller nodes in KRaft mode, RF 3, min ISR 2.
+kafka:
+  name: exsim
+  version: "4.2.1"
+  replicas: 3
+  storage: 2Gi
+  # kind shares one Docker VM (about 8 GB) with everything else, so the brokers get 384 MB
+  # of heap here (512 MB in Compose). The memory request keeps them out of the BestEffort
+  # class, which the kernel's OOM killer picks first.
+  heap: 384m
+  resources:
+    requests: {cpu: 250m, memory: 640Mi}
+  topicOperator:
+    heap: 128m
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+  # Access from the host (replayer, verifier): a NodePort listener advertised as localhost.
+  external:
+    enabled: true
+    bootstrapNodePort: 31092
+    brokerNodePortBase: 31093 # broker i is reachable on localhost:(base + i)
+
+postgres:
+  image: postgres:17
+  password: exsim-dev-only
+  storage: 1Gi
+  nodePort: 30432
+
+engine:
+  leaseTtlMs: 3000
+  batchMaxRecords: 2048
+  snapshotEveryEvents: 50000
+  snapshotIntervalMs: 30000
+  snapshotStorage: 1Gi # one volume per node: a node cold-restarts from its own snapshots
+  # 384 MB of heap on kind (512 MB in Compose). ZGC backs its heap with shared memory and
+  # keeps it for 5 minutes by default; the shorter uncommit delay hands it back sooner.
+  javaOpts: "-Xmx384m -XX:+UseZGC -XX:ZUncommitDelay=30"
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+  # Status/metrics NodePort of node n of shard s: statusNodePortBase + 2*s + n.
+  statusNodePortBase: 30901
+
+gateway:
+  replicas: 2
+  ownershipTtlMs: 3000
+  javaOpts: "-Xmx256m -XX:+UseZGC -XX:ZUncommitDelay=30"
+  resources:
+    requests: {cpu: 250m, memory: 352Mi}
+  # Gateway i: orders on clientNodePortBase + i, metrics on metricsNodePortBase + i.
+  clientNodePortBase: 30701
+  metricsNodePortBase: 30921
+
+riskService:
+  javaOpts: "-Xmx256m -XX:+UseSerialGC"
+  resources:
+    requests: {cpu: 100m, memory: 320Mi}
+  nodePort: 30811
+
+mdQueryService:
+  javaOpts: "-Xmx256m -XX:+UseSerialGC"
+  resources:
+    requests: {cpu: 100m, memory: 320Mi}
+  nodePort: 30812
+  feedNodePort: 30710
+
+# Spread a shard's two engine nodes over different Kubernetes nodes when there are
+# several ("required" on a real cluster, "preferred" on single-node kind).
+antiAffinity: preferred

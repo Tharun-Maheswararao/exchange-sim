@@ -1,0 +1,63 @@
+# Gateways (pods gateway-0, gateway-1). Clients connect to a specific gateway; each
+# account is owned by one gateway at a time (Postgres lease), and a client whose gateway
+# dies moves to another, which rebuilds the account's risk state.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gateway
+  labels:
+    {{- include "exsim.labels" . | nindent 4 }}
+spec:
+  serviceName: gateway
+  replicas: {{ .Values.gateway.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app: gateway}
+  template:
+    metadata:
+      labels: {app: gateway}
+    spec:
+      terminationGracePeriodSeconds: 5
+      initContainers:
+        {{- include "exsim.waitForKafka" . | nindent 8 }}
+        {{- include "exsim.waitForPostgres" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ .Values.images.gateway }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: GATEWAY_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: SHARDS, value: "{{ .Values.shards }}"}
+            - {name: BOOTSTRAP, value: {{ include "exsim.bootstrap" . | quote }}}
+            - {name: PG_URL, value: {{ include "exsim.pgUrl" . | quote }}}
+            - {name: PG_PASSWORD, value: {{ .Values.postgres.password | quote }}}
+            - {name: RISK_SERVICE_URL, value: "http://risk-service:8081"}
+            - {name: OWNERSHIP_TTL_MS, value: "{{ .Values.gateway.ownershipTtlMs }}"}
+            - {name: JAVA_OPTS, value: {{ .Values.gateway.javaOpts | quote }}}
+          ports:
+            - {name: orders, containerPort: 7001}
+            - {name: metrics, containerPort: 9200}
+          readinessProbe:
+            tcpSocket: {port: 7001}
+            periodSeconds: 2
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+---
+{{- range $i := until (int .Values.gateway.replicas) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-{{ $i }}
+  labels:
+    {{- include "exsim.labels" $ | nindent 4 }}
+    metrics: gateway
+spec:
+  type: NodePort
+  selector:
+    statefulset.kubernetes.io/pod-name: gateway-{{ $i }}
+  ports:
+    - {name: orders, port: 7001, targetPort: 7001, nodePort: {{ add $.Values.gateway.clientNodePortBase $i }}}
+    - {name: metrics, port: 9200, targetPort: 9200, nodePort: {{ add $.Values.gateway.metricsNodePortBase $i }}}
+---
+{{- end }}

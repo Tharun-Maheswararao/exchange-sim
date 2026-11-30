@@ -1,0 +1,10 @@
+{"scenario":"7","run":1,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":30,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":2,"shard":1,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":30,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":3,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":40,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":4,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":31,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":5,"shard":1,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":13,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":6,"shard":1,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":30,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":7,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":40,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":8,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":41,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":9,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":16,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"7","run":10,"shard":1,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":24,"failoverMs":-1,"noResponse":0,"verify":"pass"}

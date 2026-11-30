@@ -12,6 +12,8 @@ public final class Topics {
     public static final String HDR_GATEWAY_NS = "gw-ns";
     /** Engine publish time, epoch nanoseconds. Telemetry only: never hashed. */
     public static final String HDR_ENGINE_NS = "eng-ns";
+    /** Time the engine polled the order's batch from Kafka, epoch nanoseconds. Telemetry only. */
+    public static final String HDR_POLL_NS = "poll-ns";
 
     private Topics() {
     }

@@ -1,0 +1,10 @@
+{"scenario":"11","run":1,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":21,"failoverMs":-1,"noResponse":0,"killedAccount":10,"verify":"pass"}
+{"scenario":"11","run":2,"shard":1,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":29,"failoverMs":-1,"noResponse":0,"killedAccount":28,"verify":"pass"}
+{"scenario":"11","run":3,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":39,"failoverMs":-1,"noResponse":0,"killedAccount":4,"verify":"pass"}
+{"scenario":"11","run":4,"shard":1,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":16,"failoverMs":-1,"noResponse":0,"killedAccount":11,"verify":"pass"}
+{"scenario":"11","run":5,"shard":1,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":28,"failoverMs":-1,"noResponse":0,"killedAccount":21,"verify":"pass"}
+{"scenario":"11","run":6,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":32,"failoverMs":-1,"noResponse":0,"killedAccount":26,"verify":"pass"}
+{"scenario":"11","run":7,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":10,"failoverMs":-1,"noResponse":0,"killedAccount":20,"verify":"pass"}
+{"scenario":"11","run":8,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":23,"failoverMs":-1,"noResponse":0,"killedAccount":1,"verify":"pass"}
+{"scenario":"11","run":9,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":24,"failoverMs":-1,"noResponse":0,"killedAccount":17,"verify":"pass"}
+{"scenario":"11","run":10,"shard":1,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":28,"failoverMs":-1,"noResponse":0,"killedAccount":2,"verify":"pass"}

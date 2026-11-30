@@ -1,0 +1,1 @@
+{"scenario":"11","target":"kind","run":1,"shard":0,"victim":"risk-service","variant":"risk-sigkill-then-kill-switch","faultDelaySec":18,"failoverMs":-1,"noResponse":0,"killedAccount":14,"verify":"pass"}

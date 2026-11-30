@@ -1,0 +1,1 @@
+{"scenario":"4","target":"kind","run":1,"shard":0,"victim":"exsim-combined-2","variant":"broker-sigkill","faultDelaySec":13,"failoverMs":-1,"noResponse":0,"verify":"pass"}

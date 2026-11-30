@@ -28,8 +28,11 @@ final class GatewayMetrics implements AutoCloseable {
             counters().forEach((k, v) -> b.append("gateway_").append(k).append("_total").append(l).append(' ')
                     .append(v).append('\n'));
             gauges.get().forEach((k, v) -> b.append("gateway_").append(k).append(l).append(' ').append(v).append('\n'));
+            b.append(StageLatency.GLOBAL.prometheus(gatewayId));
             respond(ex.getResponseBody(), ex, "text/plain; version=0.0.4", b.toString());
         });
+        server.createContext("/stages", ex -> respond(ex.getResponseBody(), ex, "application/json",
+                StageLatency.GLOBAL.json()));
         server.createContext("/status", ex -> {
             StringBuilder b = new StringBuilder("{\"gateway\":\"").append(gatewayId).append('"');
             counters().forEach((k, v) -> b.append(",\"").append(k).append("\":").append(v));

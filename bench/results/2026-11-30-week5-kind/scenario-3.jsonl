@@ -1,0 +1,1 @@
+{"scenario":"3","target":"kind","run":1,"shard":1,"victim":"engine-1-1","variant":"network-partition","faultDelaySec":41,"failoverMs":6527,"noResponse":0,"verify":"pass"}

@@ -1,0 +1,2 @@
+{"scenario":"2","target":"kind","run":1,"shard":0,"victim":"engine-0-1","variant":"hook-open-transaction","faultDelaySec":27,"failoverMs":3128,"noResponse":0,"verify":"pass"}
+{"scenario":"2","target":"kind","run":2,"shard":1,"victim":"engine-1-1","variant":"sigstop-pause","faultDelaySec":43,"failoverMs":6259,"noResponse":0,"verify":"pass"}

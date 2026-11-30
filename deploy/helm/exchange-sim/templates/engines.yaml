@@ -1,0 +1,92 @@
+# One StatefulSet per shard, two nodes each (pods engine-<shard>-0 and -1). Both boot as
+# standby; the Postgres lease picks the primary and Kafka producer fencing makes sure only
+# the newest one can commit (plan section 5).
+{{- range $shard := until (int .Values.shards) }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: engine-{{ $shard }}
+  labels:
+    {{- include "exsim.labels" $ | nindent 4 }}
+spec:
+  serviceName: engine-{{ $shard }}
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app: engine, shard: "{{ $shard }}"}
+  template:
+    metadata:
+      labels: {app: engine, shard: "{{ $shard }}"}
+    spec:
+      terminationGracePeriodSeconds: 5
+      affinity:
+        podAntiAffinity:
+          {{- if eq $.Values.antiAffinity "required" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: engine, shard: "{{ $shard }}"}
+              topologyKey: kubernetes.io/hostname
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels: {app: engine, shard: "{{ $shard }}"}
+                topologyKey: kubernetes.io/hostname
+          {{- end }}
+      initContainers:
+        {{- include "exsim.waitForKafka" $ | nindent 8 }}
+        {{- include "exsim.waitForPostgres" $ | nindent 8 }}
+      containers:
+        - name: engine
+          image: {{ $.Values.images.engine }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          env:
+            - {name: SHARD, value: "{{ $shard }}"}
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: BOOTSTRAP, value: {{ include "exsim.bootstrap" $ | quote }}}
+            - {name: PG_URL, value: {{ include "exsim.pgUrl" $ | quote }}}
+            - {name: PG_PASSWORD, value: {{ $.Values.postgres.password | quote }}}
+            - {name: LEASE_TTL_MS, value: "{{ $.Values.engine.leaseTtlMs }}"}
+            - {name: BATCH_MAX_RECORDS, value: "{{ $.Values.engine.batchMaxRecords }}"}
+            - {name: SNAPSHOT_DIR, value: /snapshots}
+            - {name: SNAPSHOT_EVERY_EVENTS, value: "{{ $.Values.engine.snapshotEveryEvents }}"}
+            - {name: SNAPSHOT_INTERVAL_MS, value: "{{ $.Values.engine.snapshotIntervalMs }}"}
+            - {name: JAVA_OPTS, value: {{ $.Values.engine.javaOpts | quote }}}
+          ports:
+            - {name: status, containerPort: 9100}
+          readinessProbe:
+            httpGet: {path: /status, port: 9100}
+            periodSeconds: 2
+          resources:
+            {{- toYaml $.Values.engine.resources | nindent 12 }}
+          volumeMounts:
+            - {name: snapshots, mountPath: /snapshots}
+  volumeClaimTemplates:
+    - metadata: {name: snapshots}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: {{ $.Values.engine.snapshotStorage }}}}
+---
+{{- range $node := until 2 }}
+# /status, /digests and /metrics of engine-{{ $shard }}-{{ $node }}, reachable from the host.
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-{{ $shard }}-{{ $node }}
+  labels:
+    {{- include "exsim.labels" $ | nindent 4 }}
+    metrics: engine
+spec:
+  type: NodePort
+  selector:
+    statefulset.kubernetes.io/pod-name: engine-{{ $shard }}-{{ $node }}
+  ports:
+    - name: status
+      port: 9100
+      targetPort: 9100
+      nodePort: {{ add $.Values.engine.statusNodePortBase (mul 2 $shard) $node }}
+---
+{{- end }}
+{{- end }}

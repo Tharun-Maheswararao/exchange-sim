@@ -1,0 +1,1 @@
+{"scenario":"9","target":"kind","run":1,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":31,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":92,"verify":"pass"}

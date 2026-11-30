@@ -1,0 +1,1 @@
+{"scenario":"12","target":"kind","run":1,"shard":1,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":30,"failoverMs":34103,"noResponse":0,"verify":"pass"}

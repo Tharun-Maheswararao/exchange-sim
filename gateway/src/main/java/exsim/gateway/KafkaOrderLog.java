@@ -65,6 +65,8 @@ final class KafkaOrderLog implements OrderLog {
                 if (ex != null) {
                     log.warn("append failed for session {}: {}", sessionId, ex.toString());
                     onFailure.run();
+                } else {
+                    StageLatency.GLOBAL.record(StageLatency.Stage.APPEND_ACK, StageLatency.epochNanos() - gatewayNs);
                 }
             });
         } catch (TimeoutException e) { // includes BufferExhaustedException

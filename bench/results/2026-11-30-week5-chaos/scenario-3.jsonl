@@ -1,0 +1,10 @@
+{"scenario":"3","run":1,"shard":1,"victim":"engine-1a","variant":"network-partition","faultDelaySec":16,"failoverMs":6825,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":2,"shard":1,"victim":"engine-1a","variant":"network-partition","faultDelaySec":11,"failoverMs":3478,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":3,"shard":1,"victim":"engine-1a","variant":"network-partition","faultDelaySec":34,"failoverMs":3361,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":4,"shard":0,"victim":"engine-0b","variant":"network-partition","faultDelaySec":23,"failoverMs":3317,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":5,"shard":0,"victim":"engine-0b","variant":"network-partition","faultDelaySec":36,"failoverMs":4004,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":6,"shard":1,"victim":"engine-1a","variant":"network-partition","faultDelaySec":36,"failoverMs":4523,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":7,"shard":1,"victim":"","variant":"network-partition","faultDelaySec":16,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":8,"shard":1,"victim":"engine-1a","variant":"network-partition","faultDelaySec":28,"failoverMs":4292,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":9,"shard":0,"victim":"engine-0a","variant":"network-partition","faultDelaySec":40,"failoverMs":5119,"noResponse":0,"verify":"pass"}
+{"scenario":"3","run":10,"shard":0,"victim":"engine-0a","variant":"network-partition","faultDelaySec":17,"failoverMs":3635,"noResponse":0,"verify":"pass"}

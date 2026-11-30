@@ -678,13 +678,13 @@ The rest of the plan depends on these documents, so this week is required.
 
 ### Week 5 · Jan 15 – 21 · C++ integration, observability, Kubernetes
 
-- [ ] C++ feed handler: subscriber over the exchange feed, port of the per-symbol digest, end-of-day output; verifier check 7
-- [ ] Grafana dashboards (section 14)
-- [ ] Stage latency breakdown from header timestamps
-- [ ] Local benchmarks: batch-size chart, burst replay, recovery times
-- [ ] Helm charts; kind cluster with Strimzi; chaos scenarios on kind
+- [x] C++ feed handler: subscriber over the exchange feed, port of the per-symbol digest, end-of-day output; verifier check 7 *(`integration/feed-handler`, built on itch_feed_handler at a pinned commit; it checks both of that project's books, the FifoBook and its golden reference, so check 7 compares five digests per symbol; engine nodes serve theirs on `/digests`)*
+- [x] Grafana dashboards (section 14) *(Compose profile `dashboards`)*
+- [x] Stage latency breakdown from header timestamps *(the engine also stamps the poll time, `poll-ns`, so batching wait and commit time show up separately)*
+- [x] Local benchmarks: batch-size chart, burst replay, recovery times *(`bench/results/2026-11-30-week5-local/`; one run per configuration)*
+- [x] Helm charts; kind cluster with Strimzi; chaos scenarios on kind *(one Helm chart for the whole system; snapshots on a volume per engine pod instead of a shared one; one run per scenario on kind, as the cut order allows; heaps smaller than on Compose to fit the laptop's Docker VM)*
 
-**Exit:** four-way digest match; chaos suite green on kind.
+**Exit:** four-way digest match; chaos suite green on kind. **Met on 30 Nov:** 120/120 on Compose with check 7 (`bench/results/2026-11-30-week5-chaos/`) and 14/14 on kind (`bench/results/2026-11-30-week5-kind/`). The first kind round lost brokers to the node's OOM killer, and it exposed two C++ feed handler bugs (exiting before the EndOfDay cancels arrived, and counters drifting after a reconnect), all fixed. The stage breakdown shows the serial poll–commit loop dominates latency; overlapping matching with the commit moves to Week 6.
 
 ### Week 6 · Jan 22 – 28 · AWS benchmark and write-up
 

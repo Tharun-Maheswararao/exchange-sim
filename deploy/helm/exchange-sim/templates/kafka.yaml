@@ -1,0 +1,96 @@
+# Kafka via the Strimzi operator (1.x, API kafka.strimzi.io/v1): KRaft, combined
+# broker/controller nodes from a node pool.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: combined
+  labels:
+    strimzi.io/cluster: {{ .Values.kafka.name }}
+    {{- include "exsim.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.kafka.replicas }}
+  roles: [controller, broker]
+  storage:
+    type: persistent-claim
+    size: {{ .Values.kafka.storage }}
+    deleteClaim: true
+  jvmOptions:
+    "-Xms": {{ .Values.kafka.heap }}
+    "-Xmx": {{ .Values.kafka.heap }}
+  resources:
+    {{- toYaml .Values.kafka.resources | nindent 4 }}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: {{ .Values.kafka.name }}
+  labels:
+    {{- include "exsim.labels" . | nindent 4 }}
+spec:
+  kafka:
+    version: {{ .Values.kafka.version | quote }}
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+      {{- if .Values.kafka.external.enabled }}
+      - name: external
+        port: 9094
+        type: nodeport
+        tls: false
+        configuration:
+          bootstrap:
+            nodePort: {{ .Values.kafka.external.bootstrapNodePort }}
+          brokers:
+            {{- range $i := until (int .Values.kafka.replicas) }}
+            - broker: {{ $i }}
+              nodePort: {{ add $.Values.kafka.external.brokerNodePortBase $i }}
+              advertisedHost: localhost
+              advertisedPort: {{ add $.Values.kafka.external.brokerNodePortBase $i }}
+            {{- end }}
+      {{- end }}
+    config:
+      default.replication.factor: 3
+      min.insync.replicas: 2
+      offsets.topic.replication.factor: 3
+      transaction.state.log.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      unclean.leader.election.enable: false
+      auto.create.topics.enable: false
+      group.initial.rebalance.delay.ms: 0
+  entityOperator:
+    topicOperator:
+      jvmOptions:
+        "-Xms": {{ .Values.kafka.topicOperator.heap }}
+        "-Xmx": {{ .Values.kafka.topicOperator.heap }}
+      resources:
+        {{- toYaml .Values.kafka.topicOperator.resources | nindent 8 }}
+---
+{{- range $topic := list "orders" "exec-reports" "md-updates" }}
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: {{ $topic }}
+  labels:
+    strimzi.io/cluster: {{ $.Values.kafka.name }}
+spec:
+  partitions: {{ $.Values.shards }}
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: -1
+---
+{{- end }}
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: risk-limits
+  labels:
+    strimzi.io/cluster: {{ .Values.kafka.name }}
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    cleanup.policy: compact

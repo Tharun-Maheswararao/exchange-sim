@@ -1,0 +1,12 @@
+{"scenario":"1","target":"kind","run":1,"shard":0,"victim":"engine-0-0","variant":"sigkill-restart","faultDelaySec":21,"failoverMs":3018,"noResponse":0,"verify":"pass"}
+{"scenario":"10","target":"kind","run":1,"shard":0,"victim":"engine-0-1","variant":"lagging-standby","faultDelaySec":13,"failoverMs":11660,"noResponse":0,"verify":"pass"}
+{"scenario":"12","target":"kind","run":1,"shard":0,"victim":"postgres","variant":"postgres-outage-30s","faultDelaySec":37,"failoverMs":33209,"noResponse":0,"verify":"pass"}
+{"scenario":"2","target":"kind","run":1,"shard":0,"victim":"engine-0-0","variant":"hook-open-transaction","faultDelaySec":25,"failoverMs":3651,"noResponse":null,"verify":"fail"}
+{"scenario":"3","target":"kind","run":1,"shard":0,"victim":"engine-0-1","variant":"network-partition","faultDelaySec":21,"failoverMs":3189,"noResponse":0,"verify":"pass"}
+{"scenario":"4","target":"kind","run":1,"shard":0,"victim":"exsim-combined-2","variant":"broker-sigkill","faultDelaySec":41,"failoverMs":-1,"noResponse":425,"verify":"fail"}
+{"scenario":"5","target":"kind","run":1,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":33,"failoverMs":-1,"noResponse":null,"verify":"fail"}
+{"scenario":"6","target":"kind","run":1,"shard":1,"victim":"gateway-1","variant":"gateway-sigkill-clients-move","faultDelaySec":21,"failoverMs":-1,"noResponse":0,"verify":"fail"}
+{"scenario":"7","target":"kind","run":1,"shard":0,"victim":"md-query-service","variant":"sink-sigkill-restart","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"verify":"fail"}
+{"scenario":"8","target":"kind","run":1,"shard":1,"victim":"engine-1-0","variant":"standby-cold-restart","faultDelaySec":10,"failoverMs":-1,"noResponse":0,"recoveryMs":1997,"restoredFromOffset":50111,"verify":"fail"}
+{"scenario":"9","target":"kind","run":1,"shard":1,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":83,"verify":"pass"}
+{"scenario":"baseline","target":"kind","run":1,"shard":0,"victim":"none","variant":"none","faultDelaySec":20,"failoverMs":-1,"noResponse":0,"verify":"pass"}

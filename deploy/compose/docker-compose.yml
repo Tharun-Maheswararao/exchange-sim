@@ -213,7 +213,7 @@ services:
       POSTGRES_PASSWORD: exsim-dev-only
     ports: ["5432:5432"]
     volumes:
-      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ../helm/exchange-sim/files/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "exsim", "-d", "exsim"]
       interval: 2s
@@ -229,6 +229,23 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports: ["9090:9090"]
+
+  # Dashboards (plan section 14). Off by default to keep chaos runs light:
+  #   docker compose -f deploy/compose/docker-compose.yml --profile dashboards up -d grafana
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: ["dashboards"]
+    restart: unless-stopped
+    depends_on: [prometheus]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-exsim-dev-only}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/exchange.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
 
 volumes:
   snapshots:

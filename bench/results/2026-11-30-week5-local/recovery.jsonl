@@ -1,0 +1,2 @@
+{"mode":"snapshot","minutes":5,"speed":5,"victim":"engine-1a","logEnd":227468,"restoredFromOffset":200198,"recoveryMs":447}
+{"mode":"full-replay","minutes":5,"speed":5,"victim":"engine-1b","logEnd":228105,"restoredFromOffset":-1,"recoveryMs":612}

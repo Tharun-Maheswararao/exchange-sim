@@ -1,0 +1,1 @@
+{"scenario":"6","target":"kind","run":1,"shard":0,"victim":"gateway-1","variant":"gateway-sigkill-clients-move","faultDelaySec":45,"failoverMs":-1,"noResponse":0,"verify":"pass"}

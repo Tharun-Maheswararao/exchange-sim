@@ -1,12 +1,15 @@
 package exsim.node;
 
+import exsim.core.model.Output.BookDigest;
+import exsim.core.model.SymbolDigest;
 import java.util.Locale;
 
 /** Point-in-time view of an engine node, served on /status (JSON) and /metrics (Prometheus). */
 record Status(int shard, String node, String role, boolean leaseHeld, long lastOffset, long chain, long stateDigest,
               long publishedUpTo, long lag, int buffer, long divergence, long checkpointsVerified,
               long checkpointsUnverifiable, long promotions, long stepDowns, long fenced, long lastPromotionEpochMs,
-              long txns, double avgCommitMs, long restoredFrom, long recoveryMs, long snapshotsWritten) {
+              long txns, double avgCommitMs, long restoredFrom, long recoveryMs, long snapshotsWritten,
+              BookDigest endOfDayDigest) {
 
     String toJson() {
         return String.format(Locale.ROOT,
@@ -19,6 +22,25 @@ record Status(int shard, String node, String role, boolean leaseHeld, long lastO
                 shard, node, role, leaseHeld, lastOffset, chain, stateDigest, publishedUpTo, lag, buffer, divergence,
                 checkpointsVerified, checkpointsUnverifiable, promotions, stepDowns, fenced, lastPromotionEpochMs, txns,
                 avgCommitMs, restoredFrom, recoveryMs, snapshotsWritten);
+    }
+
+    /**
+     * This node's own EndOfDay book digests, for verifier check 7:
+     * {"shard":0,"node":"..","endOfDay":true,"shardDigest":"..","symbols":{"AAPL":"..",...}}.
+     */
+    String toDigestsJson() {
+        StringBuilder b = new StringBuilder(String.format(Locale.ROOT, "{\"shard\":%d,\"node\":\"%s\",\"endOfDay\":%b",
+                shard, node, endOfDayDigest != null));
+        if (endOfDayDigest != null) {
+            b.append(String.format(Locale.ROOT, ",\"shardDigest\":\"%016x\",\"symbols\":{", endOfDayDigest.shardDigest()));
+            boolean first = true;
+            for (SymbolDigest d : endOfDayDigest.symbols()) {
+                b.append(first ? "" : ",").append(String.format(Locale.ROOT, "\"%s\":\"%016x\"", d.symbol(), d.digest()));
+                first = false;
+            }
+            b.append('}');
+        }
+        return b.append('}').toString();
     }
 
     String toPrometheus() {
@@ -37,6 +59,9 @@ record Status(int shard, String node, String role, boolean leaseHeld, long lastO
         metric(b, "engine_transactions_total", l, txns);
         metric(b, "engine_snapshots_written_total", l, snapshotsWritten);
         metric(b, "engine_recovery_ms", l, recoveryMs);
+        metric(b, "engine_lease_held", l, leaseHeld ? 1 : 0);
+        b.append("engine_avg_commit_ms").append(l).append(' ').append(String.format(Locale.ROOT, "%.3f", avgCommitMs))
+                .append('\n');
         b.append("engine_avg_commit_ms").append(l).append(' ').append(String.format(Locale.ROOT, "%.3f", avgCommitMs))
                 .append('\n');
         return b.toString();

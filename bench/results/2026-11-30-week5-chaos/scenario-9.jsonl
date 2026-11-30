@@ -1,0 +1,10 @@
+{"scenario":"9","run":1,"shard":1,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":20,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":89,"verify":"pass"}
+{"scenario":"9","run":2,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":88,"verify":"pass"}
+{"scenario":"9","run":3,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":45,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":81,"verify":"pass"}
+{"scenario":"9","run":4,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":16,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":83,"verify":"pass"}
+{"scenario":"9","run":5,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":25,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":69,"verify":"pass"}
+{"scenario":"9","run":6,"shard":1,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":26,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":87,"verify":"pass"}
+{"scenario":"9","run":7,"shard":1,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":33,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":82,"verify":"pass"}
+{"scenario":"9","run":8,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":26,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":88,"verify":"pass"}
+{"scenario":"9","run":9,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":43,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":88,"verify":"pass"}
+{"scenario":"9","run":10,"shard":0,"victim":"feed-subscriber","variant":"slow-subscriber","faultDelaySec":36,"failoverMs":-1,"noResponse":0,"conflations":1,"disconnects":1,"mdMaxHeapMb":70,"verify":"pass"}

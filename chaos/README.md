@@ -14,6 +14,7 @@ ITCH=/path/to/12302019.NASDAQ_ITCH50 chaos/run.sh <scenario> <runs> [paced-minut
 
 ## What one run does
 
+0. Builds the services and the C++ feed handler (once per invocation). Set `FH_SOURCE_DIR` to build it against a local itch_feed_handler checkout.
 1. Tears the stack down, removing volumes, and starts a fresh one. It waits for both gateways and a primary on every shard.
 2. Starts the ITCH replay in the background: 10 symbols, 32 sessions spread over the two gateways, the pre-market fast-forwarded, then 1 minute paced at real speed (2 minutes for scenario 5).
 3. Waits a random delay, picks a random shard, and injects the scenario's fault.
@@ -54,12 +55,13 @@ ITCH=/path/to/12302019.NASDAQ_ITCH50 chaos/run.sh <scenario> <runs> [paced-minut
 | 4b fills sink = Kafka | The market data service's Postgres fills equal the Kafka fills: none missing, none extra |
 | 5 full-history hash match | Every chain checkpoint any primary committed equals the golden model's chain at that offset |
 | 6 final state | Every engine node ends on the golden model's chain value and state digest |
+| 7 four-way book digest | At EndOfDay, every symbol's book digest is equal across the golden model, the primary's committed record, every engine node's own computation (`/digests`), and the C++ feed handler's two books rebuilt from the market data feed. The C++ books must also end empty after the EndOfDay cancels |
 | 8 aborted writes stay hidden | Aborted records never reached any client (and, in hook runs, an aborted transaction is present) |
 | 9 client view complete | Every session received exactly its committed reports: none missing, none unexpected, none twice |
 | 10 no live divergence | No engine node saw a checkpoint that disagreed with its own chain |
 | 11 kill switch (scenario 11) | After the account's MassCancel on every shard, none of its new orders reached the log |
 
-Check 7, the four-way book digest including the C++ feed handler, arrives in Week 5. The market data service already checks its own rebuilt books against the engine's digests (`/feed`).
+For check 7, every run starts the C++ feed handler (`integration/feed-handler`) on the feed before the first order; it exits by itself after EndOfDay. Its output is saved as `feed-digests.json` in the run's folder.
 
 ## The in-process hook
 

@@ -1,0 +1,30 @@
+# Single-node kind cluster for the exchange simulator. NodePorts are mapped to the same
+# host ports the Compose stack uses, so the replayer, verifier, C++ feed handler and chaos
+# harness run unchanged on the host. Stop the Compose stack first: the ports overlap.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: exsim
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # gateways: orders, metrics
+      - {containerPort: 30701, hostPort: 7001}
+      - {containerPort: 30702, hostPort: 7002}
+      - {containerPort: 30921, hostPort: 9201}
+      - {containerPort: 30922, hostPort: 9202}
+      # engine nodes: /status, /digests, /metrics (engine-0-0, engine-0-1, engine-1-0, engine-1-1)
+      - {containerPort: 30901, hostPort: 9101}
+      - {containerPort: 30902, hostPort: 9102}
+      - {containerPort: 30903, hostPort: 9103}
+      - {containerPort: 30904, hostPort: 9104}
+      # risk service, market data service, market data feed
+      - {containerPort: 30811, hostPort: 8081}
+      - {containerPort: 30812, hostPort: 8082}
+      - {containerPort: 30710, hostPort: 7100}
+      # Postgres (verifier sink checks)
+      - {containerPort: 30432, hostPort: 5432}
+      # Kafka: bootstrap on the usual host port; brokers advertise localhost:3109x
+      - {containerPort: 31092, hostPort: 19092}
+      - {containerPort: 31093, hostPort: 31093}
+      - {containerPort: 31094, hostPort: 31094}
+      - {containerPort: 31095, hostPort: 31095}

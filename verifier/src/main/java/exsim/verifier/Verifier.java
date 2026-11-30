@@ -7,6 +7,7 @@ import exsim.core.model.InputEvent.NewOrder;
 import exsim.core.model.InputEvent.ReplaceOrder;
 import exsim.core.model.Output;
 import exsim.core.model.Output.Accepted;
+import exsim.core.model.Output.BookDigest;
 import exsim.core.model.Output.CancelRejected;
 import exsim.core.model.Output.Cancelled;
 import exsim.core.model.Output.DuplicateIgnored;
@@ -66,6 +67,8 @@ public final class Verifier {
 
     private final Map<String, String> opts;
     private final List<Result> results = new ArrayList<>();
+    /** The golden model's EndOfDay book digests, per shard (filled by check 5's replay). */
+    private final Map<Integer, BookDigest> goldenDigests = new TreeMap<>();
 
     private Verifier(Map<String, String> opts) {
         this.opts = opts;
@@ -107,10 +110,16 @@ public final class Verifier {
         p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(p)) {
+            List<java.util.concurrent.Future<?>> sends = new ArrayList<>();
             for (int s = 0; s < shards(); s++) {
-                producer.send(new ProducerRecord<>(Topics.ORDERS, s, null, EventCodec.encode(new EndOfDay())));
+                sends.add(producer.send(new ProducerRecord<>(Topics.ORDERS, s, null, EventCodec.encode(new EndOfDay()))));
             }
             producer.flush();
+            for (var f : sends) {
+                f.get(); // a failed write must not pass silently: the shard would never close
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("EndOfDay write failed", e);
         }
         System.out.println("EndOfDay written to " + shards() + " orders partitions");
     }
@@ -155,6 +164,7 @@ public final class Verifier {
         checkSinks(committed);
         Map<Integer, GoldenEngine> golden = checkHashHistory(orders, committed);
         checkFinalState(golden, statuses);
+        checkFourWayDigests(committed, engines);
         checkAbortedHidden(replay, abortedOffsets, statuses);
         checkClientView(replay, orders, committed);
         if (opts.containsKey("killed-account")) {
@@ -202,9 +212,7 @@ public final class Verifier {
             }
         }
         Set<String> busy = new HashSet<>();
-        List<String> responses = Files.readAllLines(replay.resolve("responses.csv"));
-        for (String line : responses.subList(1, responses.size())) {
-            String[] f = line.split(",");
+        for (String[] f : csvRows(replay.resolve("responses.csv"))) {
             if (f[2].equals("Busy") || f[2].equals("RiskRejected")) {
                 busy.add(f[0] + "/" + f[1]);
             }
@@ -212,9 +220,7 @@ public final class Verifier {
         long sent = 0;
         long lost = 0;
         String example = "";
-        List<String> sentLines = Files.readAllLines(replay.resolve("sent.csv"));
-        for (String line : sentLines.subList(1, sentLines.size())) {
-            String[] f = line.split(",");
+        for (String[] f : csvRows(replay.resolve("sent.csv"))) {
             String key = f[0] + "/" + f[1];
             sent++;
             if (!inLog.contains(key) && !busy.contains(key)) {
@@ -452,7 +458,11 @@ public final class Verifier {
             }
             GoldenEngine g = new GoldenEngine(s);
             for (ConsumerRecord<byte[], byte[]> r : orders.get(s)) {
-                g.apply(r.offset(), EventCodec.decode(r.value()));
+                for (Output o : g.apply(r.offset(), EventCodec.decode(r.value()))) {
+                    if (o instanceof BookDigest d) {
+                        goldenDigests.put(s, d);
+                    }
+                }
                 Long cp = cps.remove(r.offset());
                 if (cp != null) {
                     checkpoints++;
@@ -489,15 +499,157 @@ public final class Verifier {
                         : "mismatch: " + problems);
     }
 
+    // Check 7 -------------------------------------------------------------------------------------
+
+    /**
+     * At EndOfDay, every symbol's book digest is equal across four independent parties: the
+     * golden model (replayed here), the primary (its committed BookDigest record), every engine
+     * node's own computation (primary and standby, from /digests), and the C++ feed handler,
+     * which rebuilt the books from the market data feed with both of its books.
+     */
+    private void checkFourWayDigests(Map<Integer, List<ConsumerRecord<byte[], byte[]>>> committed,
+                                     List<String> engines) throws IOException {
+        String feedFile = opts.get("feed-digests");
+        if (feedFile == null) {
+            return; // no feed handler in this run: check 7 is not reported
+        }
+        List<String> problems = new ArrayList<>();
+        Map<String, Long> golden = new TreeMap<>();
+        for (int s = 0; s < shards(); s++) {
+            BookDigest g = goldenDigests.get(s);
+            if (g == null) {
+                problems.add("shard " + s + ": the golden model saw no EndOfDay");
+                continue;
+            }
+            g.symbols().forEach(d -> golden.put(d.symbol(), d.digest()));
+            BookDigest primary = null;
+            for (ConsumerRecord<byte[], byte[]> r : committed.get(s)) {
+                if (ExecRecord.decode(r.value()) instanceof ExecRecord.Report rep && rep.output() instanceof BookDigest d) {
+                    primary = d;
+                }
+            }
+            if (!g.equals(primary)) {
+                problems.add("shard " + s + ": committed BookDigest differs from golden");
+            }
+        }
+
+        // Every engine node's own digests.
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        int nodes = 0;
+        for (String ep : engines) {
+            String body = get(http, "http://" + ep + "/digests");
+            if (body == null) {
+                problems.add(ep + ": /digests unreachable");
+                continue;
+            }
+            Matcher shard = Pattern.compile("\"shard\":(\\d+)").matcher(body);
+            if (!shard.find() || !body.contains("\"endOfDay\":true")) {
+                problems.add(ep + ": no EndOfDay digests");
+                continue;
+            }
+            BookDigest g = goldenDigests.get(Integer.parseInt(shard.group(1)));
+            Map<String, Long> mine = new TreeMap<>();
+            Matcher m = Pattern.compile("\"([A-Z0-9.]{1,8})\":\"([0-9a-f]{16})\"").matcher(
+                    body.substring(Math.max(0, body.indexOf("\"symbols\""))));
+            while (m.find()) {
+                mine.put(m.group(1), Long.parseUnsignedLong(m.group(2), 16));
+            }
+            Map<String, Long> expected = new TreeMap<>();
+            if (g != null) {
+                g.symbols().forEach(d -> expected.put(d.symbol(), d.digest()));
+            }
+            if (!mine.equals(expected)) {
+                problems.add(ep + ": node digests differ from golden");
+            }
+            nodes++;
+        }
+
+        // The C++ feed handler.
+        Path feedPath = Path.of(feedFile);
+        String feed = Files.exists(feedPath) ? Files.readString(feedPath) : "";
+        if (feed.isEmpty()) {
+            problems.add("the feed handler wrote no digests (" + feedFile + ")");
+        }
+        Map<String, Long> engineOnFeed = new TreeMap<>();
+        Map<String, Long> fifo = new TreeMap<>();
+        Map<String, Long> fhGolden = new TreeMap<>();
+        Matcher m = Pattern.compile("\\{\"symbol\": \"([^\"]+)\", \"engine\": \"([0-9a-f]{16})\", \"fifo\": "
+                + "\"([0-9a-f]{16})\", \"golden\": \"([0-9a-f]{16})\"").matcher(feed);
+        while (m.find()) {
+            engineOnFeed.put(m.group(1), Long.parseUnsignedLong(m.group(2), 16));
+            fifo.put(m.group(1), Long.parseUnsignedLong(m.group(3), 16));
+            fhGolden.put(m.group(1), Long.parseUnsignedLong(m.group(4), 16));
+        }
+        long residual = feedLong(feed, "residualOrdersFifo") + feedLong(feed, "residualOrdersGolden");
+        long anomalies = feedLong(feed, "unknownRefs") + feedLong(feed, "overfills");
+        if (!feed.isEmpty()) { // an empty file is already reported above
+            if (!feed.contains("\"finished\": true")) {
+                problems.add("feed handler did not see EndOfDay on every shard");
+            }
+            if (!fifo.equals(golden)) {
+                problems.add("C++ FifoBook digests differ from golden " + firstDifference(golden, fifo));
+            }
+            if (!fhGolden.equals(golden)) {
+                problems.add("C++ GoldenFifoBook digests differ from golden " + firstDifference(golden, fhGolden));
+            }
+            if (!engineOnFeed.equals(golden)) {
+                problems.add("digests carried on the feed differ from golden");
+            }
+            if (residual != 0) {
+                problems.add(residual + " orders left in the C++ books after the EndOfDay cancels");
+            }
+            if (anomalies != 0 || !feed.contains("\"countersAgree\": true") || !feed.contains("\"capacityOk\": true")) {
+                problems.add("C++ book anomalies (unknown refs, overfills, counters or capacity)");
+            }
+        }
+        add("7 four-way book digest match", problems.isEmpty() && nodes >= 2 * shards() && !golden.isEmpty(),
+                problems.isEmpty()
+                        ? String.format("%d symbols: golden = primary = %d engine nodes = C++ FifoBook = C++ golden book; "
+                                + "feed handler: %,d messages, %d snapshots, %d reconnects, 0 residual orders",
+                                golden.size(), nodes, feedLong(feed, "messages"), feedLong(feed, "snapshots"),
+                                feedLong(feed, "reconnects"))
+                        : "mismatch: " + problems);
+    }
+
+    private static long feedLong(String json, String field) {
+        Matcher m = Pattern.compile("\"" + field + "\": (\\d+)").matcher(json);
+        return m.find() ? Long.parseLong(m.group(1)) : -1;
+    }
+
+    private static String firstDifference(Map<String, Long> expected, Map<String, Long> actual) {
+        for (String k : expected.keySet()) {
+            if (!expected.get(k).equals(actual.get(k))) {
+                return "(first: " + k + ")";
+            }
+        }
+        for (String k : actual.keySet()) {
+            if (!expected.containsKey(k)) {
+                return "(unexpected: " + k + ")";
+            }
+        }
+        return "";
+    }
+
+    private static String get(HttpClient http, String url) {
+        try {
+            HttpResponse<String> resp = http.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(3))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            return resp.statusCode() == 200 ? resp.body() : null;
+        } catch (IOException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
     // Check 8 -------------------------------------------------------------------------------------
 
     private void checkAbortedHidden(Path replay, Map<Integer, Set<Long>> aborted, List<Status> statuses)
             throws IOException {
         long abortedCount = aborted.values().stream().mapToLong(Set::size).sum();
         long leaked = 0;
-        List<String> lines = Files.readAllLines(replay.resolve("reports.csv"));
-        for (String line : lines.subList(1, lines.size())) {
-            String[] f = line.split(",");
+        for (String[] f : csvRows(replay.resolve("reports.csv"))) {
             Set<Long> a = aborted.get(Integer.parseInt(f[1]));
             if (a != null && a.contains(Long.parseLong(f[2]))) {
                 leaked++;
@@ -549,9 +701,7 @@ public final class Verifier {
         }
         Set<String> received = new HashSet<>();
         long duplicates = 0;
-        List<String> lines = Files.readAllLines(replay.resolve("reports.csv"));
-        for (String line : lines.subList(1, lines.size())) {
-            String[] f = line.split(",");
+        for (String[] f : csvRows(replay.resolve("reports.csv"))) {
             if (!received.add(f[0] + "/" + f[1] + "/" + f[2])) {
                 duplicates++;
             }
@@ -670,5 +820,26 @@ public final class Verifier {
             Thread.currentThread().interrupt();
             return null;
         }
+    }
+
+    /**
+     * Data rows of a replayer CSV (header skipped). A replayer that died mid-write can leave a
+     * truncated last line; rows with fewer fields than the header are skipped (the run then
+     * fails other checks, for the orders it never finished).
+     */
+    static List<String[]> csvRows(Path file) throws IOException {
+        List<String> lines = Files.readAllLines(file);
+        List<String[]> rows = new ArrayList<>();
+        if (lines.isEmpty()) {
+            return rows;
+        }
+        int fields = lines.get(0).split(",").length;
+        for (String line : lines.subList(1, lines.size())) {
+            String[] f = line.split(",");
+            if (f.length >= fields) {
+                rows.add(f);
+            }
+        }
+        return rows;
     }
 }

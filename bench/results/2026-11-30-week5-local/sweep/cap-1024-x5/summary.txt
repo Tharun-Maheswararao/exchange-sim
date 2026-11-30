@@ -1,0 +1,23 @@
+=== replay summary ===
+symbols:            [AAPL, AMD, TSLA, NIO, MSFT, MU, FB, AMZN, INTC, NVDA]
+ITCH messages:      {A=3377347, C=1440, D=2483359, E=55014, F=761861, H=8901, I=1073085, K=3, L=215087, P=14640, Q=8906, R=8906, S=3, U=573466, V=1, X=523929, Y=8907}
+orders planned:     {add=182970, cancel=38221, ioc=8973, reduce=464, replace=3205}
+orders sent:        233,833 (fast-forward 66,726, paced 167,107 at 5.0x) in 15 s
+no response:        0
+responses:          {Accepted=191943, CancelRejected.UNKNOWN_ORDER=3111, Cancelled.IOC_REMAINDER=3613, Cancelled.REPLACED_TO_ZERO=3, Cancelled.REQUESTED=35338, Cancelled.SELF_TRADE=982, Fill=24526, Replaced=3438, divergence-events=3111}
+
+executed shares (ours vs ITCH E+C for the replayed span):
+  AAPL             74,926         79,097   ratio 0.947
+  AMD             231,424        247,921   ratio 0.933
+  TSLA             47,829         52,717   ratio 0.907
+  NIO           2,811,265      3,238,329   ratio 0.868
+  MSFT             51,721         61,769   ratio 0.837
+  MU               49,129         49,533   ratio 0.992
+  FB               19,654         29,462   ratio 0.667
+  AMZN             12,881         14,062   ratio 0.916
+  INTC             42,955         48,262   ratio 0.890
+  NVDA             15,819         18,337   ratio 0.863
+  TOTAL         3,357,603      3,839,489   ratio 0.874
+
+client-observed latency, paced orders (167,107 samples), microseconds:
+  p50 13539355   p90 17757669   p99 18368040   p99.9 18495621   max 18524633

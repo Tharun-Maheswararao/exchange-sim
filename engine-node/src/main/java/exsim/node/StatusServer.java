@@ -19,6 +19,7 @@ final class StatusServer implements AutoCloseable {
         this.current = current;
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/status", ex -> respond(ex, "application/json", Status::toJson));
+        server.createContext("/digests", ex -> respond(ex, "application/json", Status::toDigestsJson));
         server.createContext("/metrics", ex -> respond(ex, "text/plain; version=0.0.4", Status::toPrometheus));
         server.setExecutor(Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "status-http");

@@ -1,0 +1,10 @@
+{"scenario":"8","run":1,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":15,"failoverMs":-1,"noResponse":0,"recoveryMs":921,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":2,"shard":1,"victim":"engine-1b","variant":"standby-cold-restart","faultDelaySec":14,"failoverMs":-1,"noResponse":0,"recoveryMs":273,"restoredFromOffset":50158,"verify":"pass"}
+{"scenario":"8","run":3,"shard":0,"victim":"engine-0a","variant":"standby-cold-restart","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"recoveryMs":4410,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":4,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"recoveryMs":842,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":5,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":27,"failoverMs":-1,"noResponse":0,"recoveryMs":460,"restoredFromOffset":23711,"verify":"pass"}
+{"scenario":"8","run":6,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"recoveryMs":278,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":7,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"recoveryMs":273,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":8,"shard":0,"victim":"engine-0a","variant":"standby-cold-restart","faultDelaySec":15,"failoverMs":-1,"noResponse":0,"recoveryMs":540,"restoredFromOffset":-1,"verify":"pass"}
+{"scenario":"8","run":9,"shard":0,"victim":"engine-0b","variant":"standby-cold-restart","faultDelaySec":31,"failoverMs":-1,"noResponse":0,"recoveryMs":222,"restoredFromOffset":23471,"verify":"pass"}
+{"scenario":"8","run":10,"shard":1,"victim":"engine-1b","variant":"standby-cold-restart","faultDelaySec":36,"failoverMs":-1,"noResponse":0,"recoveryMs":611,"restoredFromOffset":50163,"verify":"pass"}

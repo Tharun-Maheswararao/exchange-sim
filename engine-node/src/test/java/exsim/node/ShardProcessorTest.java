@@ -11,6 +11,7 @@ import exsim.core.model.InputEvent.NewOrder;
 import exsim.core.model.OrdType;
 import exsim.core.model.Output;
 import exsim.core.model.Side;
+import exsim.core.state.BookDigests;
 import exsim.protocol.EventCodec;
 import exsim.protocol.ExecRecord;
 import exsim.protocol.Topics;
@@ -34,6 +35,26 @@ class ShardProcessorTest {
             new NewOrder(2, 1, 2, "AAA", Side.SELL, OrdType.LIMIT, 40, 1_000_000),
             new NewOrder(2, 2, 2, "AAA", Side.SELL, OrdType.IOC, 100, 1_000_000),
             new NewOrder(3, 1, 3, "BBB", Side.SELL, OrdType.LIMIT, 10, 250_000));
+
+    @Test
+    void remembersItsOwnEndOfDayDigests() {
+        // Applied as primary on one node, replayed as standby on another: both keep the
+        // digests they computed themselves (verifier check 7 reads them on /digests).
+        ShardProcessor primary = new ShardProcessor(1);
+        ShardProcessor standby = new ShardProcessor(1);
+        for (int i = 0; i < FLOW.size(); i++) {
+            primary.apply(rec(10 + i, FLOW.get(i)));
+            standby.replay(rec(10 + i, FLOW.get(i)));
+        }
+        assertNull(primary.endOfDayDigest(), "no digests before EndOfDay");
+        var expected = BookDigests.perSymbol(primary.engine().stateView().orders());
+        primary.apply(rec(14, new InputEvent.EndOfDay()));
+        standby.replay(rec(14, new InputEvent.EndOfDay()));
+        assertEquals(expected, primary.endOfDayDigest().symbols());
+        assertEquals(primary.endOfDayDigest(), standby.endOfDayDigest());
+        assertEquals(1, expected.size(), "only BBB rests: the IOC emptied AAA, and empty symbols are omitted");
+        assertEquals("BBB", expected.get(0).symbol());
+    }
 
     @Test
     void routesOutputsAndEndsWithCheckpoint() {

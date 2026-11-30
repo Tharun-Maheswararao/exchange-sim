@@ -1,0 +1,10 @@
+{"scenario":"5","run":1,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":26,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":2,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":12,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":3,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":21,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":4,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":38,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":5,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":21,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":6,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":15,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":7,"shard":1,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":8,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":22,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":9,"shard":0,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":16,"failoverMs":-1,"noResponse":0,"verify":"pass"}
+{"scenario":"5","run":10,"shard":1,"victim":"all-brokers","variant":"rolling-restart","faultDelaySec":17,"failoverMs":-1,"noResponse":0,"verify":"pass"}
