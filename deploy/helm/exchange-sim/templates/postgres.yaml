@@ -24,6 +24,7 @@ spec:
     metadata:
       labels: {app: postgres}
     spec:
+      {{- with (include "exsim.placement" (dict "root" . "role" "edge")) }}{{ . | nindent 6 }}{{- end }}
       containers:
         - name: postgres
           image: {{ .Values.postgres.image }}
@@ -33,7 +34,8 @@ spec:
             - {name: POSTGRES_PASSWORD, value: {{ .Values.postgres.password | quote }}}
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
           ports: [{containerPort: 5432}]
-          resources: {requests: {cpu: 100m, memory: 128Mi}}
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
           readinessProbe:
             exec: {command: ["pg_isready", "-U", "exsim", "-d", "exsim"]}
             periodSeconds: 2
@@ -47,6 +49,7 @@ spec:
     - metadata: {name: data}
       spec:
         accessModes: [ReadWriteOnce]
+        {{- with (include "exsim.storageClass" .) }}{{ . | nindent 8 }}{{- end }}
         resources: {requests: {storage: {{ .Values.postgres.storage }}}}
 ---
 apiVersion: v1
@@ -54,7 +57,7 @@ kind: Service
 metadata:
   name: postgres
 spec:
-  type: NodePort
+  type: {{ .Values.serviceType }}
   selector: {app: postgres}
   ports:
-    - {port: 5432, targetPort: 5432, nodePort: {{ .Values.postgres.nodePort }}}
+    - {port: 5432, targetPort: 5432{{ include "exsim.nodePort" (dict "root" . "port" .Values.postgres.nodePort) }}}

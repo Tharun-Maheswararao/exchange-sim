@@ -1,0 +1,14 @@
+{
+  "_source": "us-east-1 on-demand list prices, checked 30 Nov 2026 on several price sites that agree (not AWS's own pages); spot uses the on-demand price as an upper bound",
+  "region": "us-east-1",
+  "eksClusterHour": 0.10,
+  "publicIpv4Hour": 0.005,
+  "gp3GbMonth": 0.08,
+  "instanceHour": {
+    "m7i.xlarge": 0.2016,
+    "m7i.2xlarge": 0.4032,
+    "c7i.xlarge": 0.1785,
+    "c7i.2xlarge": 0.357,
+    "c6i.2xlarge": 0.34
+  }
+}

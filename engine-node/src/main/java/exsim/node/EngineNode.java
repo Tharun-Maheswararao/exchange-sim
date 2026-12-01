@@ -45,6 +45,16 @@ import org.slf4j.LoggerFactory;
  * acquisition runs the full promotion protocol; a fenced or failed publish closes the
  * producer and drops to STANDBY with the unpublished outputs moved to the buffer. The
  * engine's state stays valid throughout (it is deterministic), so no reload is needed.
+ *
+ * <p><b>Pipelined commits</b> ({@code PIPELINE_COMMITS=true}, off by default): the primary
+ * hands each batch's transaction to a commit thread and goes on polling and matching the
+ * next batch while it commits. There is still one producer and at most one transaction in
+ * flight, so the log order and the fencing argument are unchanged; what overlaps is matching
+ * batch N+1 with committing batch N. The lease is renewed only when no commit is in flight
+ * (as in the serial loop, where the thread is blocked in the commit), so a stuck commit still
+ * lets the lease lapse and a standby take over. While a transaction is in flight only the
+ * commit thread touches the elector (for large transactions); the main thread waits for the
+ * commit to finish before it does.
  */
 public final class EngineNode {
     private static final Logger log = LoggerFactory.getLogger(EngineNode.class);
@@ -62,6 +72,7 @@ public final class EngineNode {
     private final int retryBackoffMs;
     private final Path chaosDir;
     private final LeaderElector elector;
+    private final boolean pipelineCommits;
 
     // Kafka
     private final TopicPartition ordersTp;
@@ -90,6 +101,13 @@ public final class EngineNode {
     private long txnCount;
     private long txnNanos;
 
+    // Pipelined commits: the transaction in flight on the commit thread, if any
+    private record InFlight(List<ShardProcessor.Entry> entries, java.util.concurrent.Future<?> done, long startNanos) {
+    }
+
+    private final java.util.concurrent.ExecutorService committer;
+    private InFlight inFlight;
+
     // Snapshots and recovery
     private SnapshotStore snapshots;
     private long snapshotEveryEvents = 50_000;
@@ -105,7 +123,8 @@ public final class EngineNode {
     private final AtomicReference<Status> status = new AtomicReference<>();
 
     EngineNode(int shard, String nodeId, String bootstrap, int batchMaxRecords, int pollMillis, long leaseTtlMillis,
-               long maxLagToElect, int bufferCapacity, int retryBackoffMs, Path chaosDir, LeaderElector elector) {
+               long maxLagToElect, int bufferCapacity, int retryBackoffMs, Path chaosDir, LeaderElector elector,
+               boolean pipelineCommits) {
         this.shard = shard;
         this.nodeId = nodeId;
         this.bootstrap = bootstrap;
@@ -116,6 +135,12 @@ public final class EngineNode {
         this.retryBackoffMs = retryBackoffMs;
         this.chaosDir = chaosDir;
         this.elector = elector;
+        this.pipelineCommits = pipelineCommits;
+        this.committer = pipelineCommits ? java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "commit-shard-" + shard);
+            t.setDaemon(true);
+            return t;
+        }) : null;
         this.ordersTp = new TopicPartition(Topics.ORDERS, shard);
         this.execTp = new TopicPartition(Topics.EXEC_REPORTS, shard);
         this.group = groupMetadata(groupId());
@@ -133,7 +158,8 @@ public final class EngineNode {
         EngineNode node = new EngineNode(shard, nodeId, env("BOOTSTRAP", "localhost:19092"),
                 Integer.parseInt(env("BATCH_MAX_RECORDS", "2048")), Integer.parseInt(env("POLL_MS", "2")), ttl,
                 Long.parseLong(env("MAX_LAG_TO_ELECT", "10000")), Integer.parseInt(env("BUFFER_CAPACITY", "200000")),
-                Integer.parseInt(env("RETRY_BACKOFF_MS", "5")), Path.of(env("CHAOS_DIR", "/tmp")), elector);
+                Integer.parseInt(env("RETRY_BACKOFF_MS", "5")), Path.of(env("CHAOS_DIR", "/tmp")), elector,
+                Boolean.parseBoolean(env("PIPELINE_COMMITS", "false")));
         String snapshotDir = env("SNAPSHOT_DIR", "");
         if (!snapshotDir.isEmpty()) {
             node.snapshots = new SnapshotStore(Path.of(snapshotDir), ordersTopicId(node.bootstrap), shard);
@@ -201,9 +227,9 @@ public final class EngineNode {
                 orders.seekToBeginning(List.of(ordersTp));
             }
             lastSnapshotNanos = System.nanoTime();
-            log.info("node {} for shard {} starting as STANDBY; {}; published up to {}", nodeId, shard,
+            log.info("node {} for shard {} starting as STANDBY; {}; published up to {}{}", nodeId, shard,
                     restoredFrom >= 0 ? "restored from snapshot at offset " + restoredFrom : "replaying from offset 0",
-                    publishedUpTo);
+                    publishedUpTo, pipelineCommits ? "; pipelined commits" : "");
 
             long lastStatus = 0;
             long lastLog = System.nanoTime();
@@ -236,10 +262,16 @@ public final class EngineNode {
             // shutting down
         } finally {
             if (role == Role.PRIMARY) {
+                awaitInFlight();
+            }
+            if (role == Role.PRIMARY) {
                 elector.release();
             }
             if (publisher != null) {
                 publisher.close();
+            }
+            if (committer != null) {
+                committer.shutdownNow();
             }
             orders.close();
             watcher.close();
@@ -313,6 +345,9 @@ public final class EngineNode {
         if (role == Role.PRIMARY && snapshots.newestAgeMillis() < 2 * snapshotIntervalNanos / 1_000_000) {
             return; // a standby is taking snapshots
         }
+        if (role == Role.PRIMARY && !awaitInFlight()) {
+            return; // a snapshot must not cover outputs that were never committed
+        }
         try {
             long t0 = System.nanoTime();
             snapshots.write(processor.engine());
@@ -383,6 +418,14 @@ public final class EngineNode {
     }
 
     private void maintainLease() {
+        if (inFlight != null) {
+            if (!inFlight.done().isDone()) {
+                return; // renew only between commits, as the serial loop does
+            }
+            if (!awaitInFlight()) {
+                return;
+            }
+        }
         long now = System.nanoTime();
         if (now >= nextLeaseAttempt) {
             nextLeaseAttempt = now + leaseTtlMillis * 1_000_000L / 3;
@@ -425,6 +468,9 @@ public final class EngineNode {
                 return;
             }
         }
+        if (!awaitInFlight()) {
+            return;
+        }
         buffer.clear();
         promotions++;
         lastPromotionEpochMs = System.currentTimeMillis();
@@ -433,6 +479,10 @@ public final class EngineNode {
     }
 
     private void publishBatch(List<ShardProcessor.Entry> entries) {
+        if (pipelineCommits) {
+            publishPipelined(entries);
+            return;
+        }
         // A long promotion or transaction can outlast the lease's local validity: renew before
         // giving up. Safe either way: if another node holds the lease, renewal fails, and if a
         // newer producer exists, Kafka fences this one.
@@ -457,6 +507,69 @@ public final class EngineNode {
     }
 
     /**
+     * Pipelined publish: wait for the previous transaction, renew the lease if due (nothing is
+     * in flight at that point), then hand this batch to the commit thread and return to
+     * polling. A failure of the previous transaction steps down with both batches unpublished.
+     */
+    private void publishPipelined(List<ShardProcessor.Entry> entries) {
+        if (!awaitInFlight()) {
+            bufferUnpublished(entries);
+            return;
+        }
+        long now = System.nanoTime();
+        if (now >= nextLeaseAttempt) {
+            nextLeaseAttempt = now + leaseTtlMillis * 1_000_000L / 3;
+            elector.tryAcquire();
+        }
+        if (!elector.held() && !elector.tryAcquire()) {
+            stepDown("lease expired before publish", entries);
+            return;
+        }
+        ShardProcessor.Entry last = entries.get(entries.size() - 1);
+        var checkpoint = processor.checkpoint(last.srcOffset(), last.chain());
+        long nextOffset = last.srcOffset() + 1;
+        Publisher p = publisher;
+        long t0 = System.nanoTime();
+        inFlight = new InFlight(entries, committer.submit(() -> {
+            p.publish(entries, checkpoint, nextOffset, this::keepLeaseDuringPublish);
+            return null;
+        }), t0);
+    }
+
+    /**
+     * Waits for the transaction in flight, if any. Returns true if there was none or it
+     * committed; on failure, steps down with its outputs moved to the buffer and returns false.
+     */
+    private boolean awaitInFlight() {
+        if (inFlight == null) {
+            return true;
+        }
+        InFlight f = inFlight;
+        inFlight = null;
+        try {
+            f.done().get();
+            txnNanos += System.nanoTime() - f.startNanos();
+            txnCount++;
+            return true;
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (!(cause instanceof KafkaException)) {
+                throw new IllegalStateException("commit thread failed", cause); // as the serial loop would
+            }
+            boolean wasFenced = Publisher.isFenced(cause);
+            if (wasFenced) {
+                fenced++;
+            }
+            stepDown(wasFenced ? "FENCED by a newer primary" : "publish failed: " + cause, f.entries());
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            stepDown("interrupted while committing", f.entries());
+            return false;
+        }
+    }
+
+    /**
      * Called by the publisher between chunks of a large transaction. Renews at the same
      * cadence as the main loop. Safe for the same reason as the renewal in publishBatch:
      * the database decides who holds the lease, and Kafka fencing decides who can commit.
@@ -473,6 +586,20 @@ public final class EngineNode {
     }
 
     private void stepDown(String reason, List<ShardProcessor.Entry> unpublished) {
+        if (inFlight != null) { // let the commit thread finish with the producer before closing it
+            InFlight f = inFlight;
+            inFlight = null;
+            try {
+                f.done().get();
+                txnNanos += System.nanoTime() - f.startNanos();
+                txnCount++;
+            } catch (java.util.concurrent.ExecutionException e) {
+                bufferUnpublished(f.entries());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                bufferUnpublished(f.entries());
+            }
+        }
         log.warn("stepping down to STANDBY: {}", reason);
         if (publisher != null) {
             publisher.close();
@@ -480,17 +607,22 @@ public final class EngineNode {
         }
         role = Role.STANDBY;
         stepDowns++;
-        for (ShardProcessor.Entry e : unpublished) {
-            if (e.srcOffset() > buffer.lastOffset()) {
-                buffer.add(e);
-            }
-        }
+        bufferUnpublished(unpublished);
         try {
             publishedUpTo = Math.max(publishedUpTo, committedOffset() - 1);
         } catch (KafkaException e) {
             log.warn("could not refresh committed offset: {}", e.toString());
         }
         nextLeaseAttempt = System.nanoTime() + leaseTtlMillis * 1_000_000L / 3;
+    }
+
+    /** Outputs that were never committed go to the standby buffer, in offset order, once each. */
+    private void bufferUnpublished(List<ShardProcessor.Entry> unpublished) {
+        for (ShardProcessor.Entry e : unpublished) {
+            if (e.srcOffset() > buffer.lastOffset()) {
+                buffer.add(e);
+            }
+        }
     }
 
     /**

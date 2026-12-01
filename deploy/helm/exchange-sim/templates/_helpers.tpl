@@ -28,3 +28,38 @@ restarted by Kubernetes.
   image: {{ .Values.postgres.image }}
   command: ["sh", "-c", "until pg_isready -h postgres -U exsim -d exsim; do sleep 2; done"]
 {{- end -}}
+
+{{/*
+Node placement for one role (kafka, engine, edge): nodeSelector and tolerations from
+.Values.placement.<role>. Empty on kind; on EKS every role has its own node group.
+Usage: include "exsim.placement" (dict "root" $ "role" "engine")
+*/}}
+{{- define "exsim.placement" -}}
+{{- with (index .root.Values.placement .role) }}
+{{- with .nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* ", nodePort: N" when services are exposed as NodePorts (kind), nothing otherwise. */}}
+{{- define "exsim.nodePort" -}}
+{{- if eq .root.Values.serviceType "NodePort" }}, nodePort: {{ .port }}{{ end }}
+{{- end -}}
+
+{{/* storageClassName for a volume claim, when one is set (the cluster default otherwise). */}}
+{{- define "exsim.storageClass" -}}
+{{- with .Values.storageClass }}
+storageClassName: {{ . }}
+{{- end }}
+{{- end -}}
+
+{{/* Full image reference: [registry/]repository:tag. Usage: include "exsim.image" (dict "root" $ "repo" .Values.images.engine) */}}
+{{- define "exsim.image" -}}
+{{- with .root.Values.images.registry }}{{ . }}/{{ end }}{{ .repo }}:{{ required "images.tag is required" .root.Values.images.tag }}
+{{- end -}}

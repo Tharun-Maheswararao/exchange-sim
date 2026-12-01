@@ -20,7 +20,7 @@ The full design and the week-by-week workplan are in [`docs/plan.md`](docs/plan.
 | Week 3: hot standby, Postgres lease, Kafka fencing, promotion protocol, resend, verifier, chaos harness | Done; 30/30 chaos runs pass |
 | Week 4: snapshots, Postgres sinks, risk library and service, market data, account ownership, all 12 chaos scenarios | Done; 120/120 chaos runs pass, 92 tests |
 | Week 5: C++ feed handler (check 7), Grafana, latency breakdown, local benchmarks, Helm and kind | Done; 120/120 chaos runs on Compose and 14/14 on kind, all with check 7; 97 tests + 17 C++ checks |
-| Week 6: AWS benchmark and final write-up | Next |
+| Week 6: AWS benchmark and final write-up | In progress: EKS Terraform, benchmark workflow and in-cluster harness built and rehearsed on kind; pipelined commits passed 20/20 chaos runs on Compose; the EKS run is next |
 
 ## Chaos results (Week 5)
 
@@ -142,8 +142,16 @@ The ITCH day of 30 Dec 2019, 10 symbols (AAPL, AMD, TSLA, NIO, MSFT, MU, FB, AMZ
 - **`verifier`:** writes `EndOfDay`, then checks a run against the Kafka log, the client logs, both Postgres sinks, engine status, an independent golden replay and the C++ feed handler's digests (`chaos/README.md` lists the checks).
 - **`integration/feed-handler`** (C++20, CMake): subscribes to the market data feed over TCP. It rebuilds every book in both of [itch_feed_handler](https://github.com/Tharun-Maheswararao/itch_feed_handler)'s books (the optimized FifoBook and its golden reference) and writes their per-symbol digests at EndOfDay. It includes a C++ port of XXH64 and of the spec's book digest, tested against the Java values.
 - **Grafana** (Compose profile `dashboards`): a provisioned dashboard with order flow, stage latency, commit time, consumer lag, standby buffers, failovers, snapshots and backpressure, with promotions and step-downs marked.
-- **Kubernetes:** a Helm chart (`deploy/helm/exchange-sim`) with Kafka run by Strimzi. `deploy/kind` runs it on a local kind cluster, and `chaos/run-k8s.sh` runs the chaos scenarios there.
-- **`bench/`:** batch-size and speed sweeps, the cold-restart benchmark, and a summarizer.
+- **Kubernetes:** a Helm chart (`deploy/helm/exchange-sim`) with Kafka run by Strimzi.
+  - `deploy/kind` runs it on a local kind cluster.
+  - `chaos/run-k8s.sh` runs the chaos scenarios on kind from the host, or on EKS from inside the cluster. It injects faults through a privileged chaos agent on each node.
+  - `deploy/helm/exsim-tools` adds the in-cluster load generator (replayer, verifier, C++ feed handler), the chaos agent, and a tagged gp3 storage class.
+- **EKS** (`deploy/eks`):
+  - Terraform: a one-time bootstrap stack (state bucket, ECR, GitHub OIDC role, budget alert), and a per-run cluster stack with one node group each for Kafka, engines, gateways and the load generator.
+  - `bench-eks.yml` creates the cluster, runs the benchmarks and the chaos suite from inside it, and always tears it down, recording a cost estimate.
+  - A nightly workflow sweeps up anything a run left behind.
+- **Pipelined commits** (`PIPELINE_COMMITS`, off by default): the engine commits batch N on a separate thread while it matches batch N+1, with still one producer and one transaction in flight.
+- **`bench/`:** batch-size and speed sweeps, the cold-restart benchmark, and a summarizer. `k8s-bench.sh` runs the Kubernetes sweep (throughput and shard scaling, batch caps, failover per lease TTL), and `k8s_report.py` turns its results into tables.
 - **`chaos/run.sh`:** randomized fault injection for all 12 scenarios, with a fresh stack per run.
 - **Tests (97, plus 17 C++ checks):**
   - 36 spec scenarios on both engines.
@@ -205,6 +213,12 @@ The same exchange on a local Kubernetes cluster (see [`deploy/kind/README.md`](d
 deploy/kind/up.sh
 ```
 
+The AWS benchmark (one-time setup in [`deploy/eks/README.md`](deploy/eks/README.md)):
+
+```bash
+gh workflow run bench-eks.yml
+```
+
 The resume check and shutdown:
 
 ```bash
@@ -230,8 +244,8 @@ md-query-service/ fills sink, book rebuild, ITCH-style feed, REST queries
 replayer/        ITCH replayer, symbol scan, resume check
 verifier/        post-run correctness checks and the end-of-day tool
 integration/     C++ feed handler built on itch_feed_handler (check 7)
-chaos/           fault-injection harness, on Compose and on kind
-deploy/          Compose stack, Grafana, the Helm chart, the kind cluster, the service Dockerfile
+chaos/           fault-injection harness, on Compose and on Kubernetes (kind, EKS)
+deploy/          Compose stack, Grafana, the Helm charts, kind, EKS (Terraform), the Dockerfiles
 bench/           run, sweep and recovery scripts, and recorded results
 docs/            project plan and workplan
 ```

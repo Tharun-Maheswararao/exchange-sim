@@ -1,0 +1,57 @@
+{{- if .Values.loadgen.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loadgen
+---
+# Full control of the exchange's namespace: the harness reinstalls the chart, scales
+# workloads, deletes pods and volumes, and reads logs there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: exsim-tools-loadgen-admin
+  namespace: {{ .Values.exchangeNamespace }}
+subjects:
+  - {kind: ServiceAccount, name: loadgen, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: exsim-tools-strimzi
+  namespace: {{ .Values.exchangeNamespace }}
+rules:
+  - apiGroups: [kafka.strimzi.io, core.strimzi.io]
+    resources: ["*"]
+    verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: exsim-tools-strimzi
+  namespace: {{ .Values.exchangeNamespace }}
+subjects:
+  - {kind: ServiceAccount, name: loadgen, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: exsim-tools-strimzi}
+---
+# In its own namespace: find the chaos agent on a node and exec into it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loadgen-agent-exec
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loadgen-agent-exec
+subjects:
+  - {kind: ServiceAccount, name: loadgen, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: loadgen-agent-exec}
+{{- end }}

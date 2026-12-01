@@ -19,6 +19,7 @@ spec:
       labels: {app: engine, shard: "{{ $shard }}"}
     spec:
       terminationGracePeriodSeconds: 5
+      {{- with (include "exsim.placement" (dict "root" $ "role" "engine")) }}{{ . | nindent 6 }}{{- end }}
       affinity:
         podAntiAffinity:
           {{- if eq $.Values.antiAffinity "required" }}
@@ -39,7 +40,7 @@ spec:
         {{- include "exsim.waitForPostgres" $ | nindent 8 }}
       containers:
         - name: engine
-          image: {{ $.Values.images.engine }}
+          image: {{ include "exsim.image" (dict "root" $ "repo" $.Values.images.engine) }}
           imagePullPolicy: {{ $.Values.images.pullPolicy }}
           env:
             - {name: SHARD, value: "{{ $shard }}"}
@@ -50,6 +51,7 @@ spec:
             - {name: PG_PASSWORD, value: {{ $.Values.postgres.password | quote }}}
             - {name: LEASE_TTL_MS, value: "{{ $.Values.engine.leaseTtlMs }}"}
             - {name: BATCH_MAX_RECORDS, value: "{{ $.Values.engine.batchMaxRecords }}"}
+            - {name: PIPELINE_COMMITS, value: "{{ $.Values.engine.pipelineCommits }}"}
             - {name: SNAPSHOT_DIR, value: /snapshots}
             - {name: SNAPSHOT_EVERY_EVENTS, value: "{{ $.Values.engine.snapshotEveryEvents }}"}
             - {name: SNAPSHOT_INTERVAL_MS, value: "{{ $.Values.engine.snapshotIntervalMs }}"}
@@ -67,10 +69,11 @@ spec:
     - metadata: {name: snapshots}
       spec:
         accessModes: [ReadWriteOnce]
+        {{- with (include "exsim.storageClass" $) }}{{ . | nindent 8 }}{{- end }}
         resources: {requests: {storage: {{ $.Values.engine.snapshotStorage }}}}
 ---
 {{- range $node := until 2 }}
-# /status, /digests and /metrics of engine-{{ $shard }}-{{ $node }}, reachable from the host.
+# /status, /digests and /metrics of engine-{{ $shard }}-{{ $node }} (from the host too, on kind).
 apiVersion: v1
 kind: Service
 metadata:
@@ -79,14 +82,11 @@ metadata:
     {{- include "exsim.labels" $ | nindent 4 }}
     metrics: engine
 spec:
-  type: NodePort
+  type: {{ $.Values.serviceType }}
   selector:
     statefulset.kubernetes.io/pod-name: engine-{{ $shard }}-{{ $node }}
   ports:
-    - name: status
-      port: 9100
-      targetPort: 9100
-      nodePort: {{ add $.Values.engine.statusNodePortBase (mul 2 $shard) $node }}
+    - {name: status, port: 9100, targetPort: 9100{{ include "exsim.nodePort" (dict "root" $ "port" (add $.Values.engine.statusNodePortBase (mul 2 $shard) $node)) }}}
 ---
 {{- end }}
 {{- end }}

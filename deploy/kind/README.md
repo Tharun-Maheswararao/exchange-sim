@@ -20,8 +20,9 @@ deploy/kind/up.sh
 That command:
 1. creates the cluster,
 2. installs the Strimzi operator,
-3. builds the service images and loads them into the node,
-4. deploys the chart, then waits for Kafka, the topics and a primary on every shard.
+3. builds the service images and the loadgen image, and loads them into the node,
+4. installs the exsim-tools chart (the chaos agent, and an idle loadgen pod),
+5. deploys the chart with `deploy/k8s/deploy.sh` (shared with EKS), then waits for Kafka, the topics and a primary on every shard.
 
 Other commands:
 
@@ -41,7 +42,7 @@ deploy/kind/up.sh down
 ITCH=/path/to/12302019.NASDAQ_ITCH50 chaos/run-k8s.sh <scenario> <runs>
 ```
 
-The scenarios match `chaos/run.sh` (see [`chaos/README.md`](../../chaos/README.md)), and every run starts from a fresh deployment. Faults are injected the Kubernetes way, from the kind node:
+The scenarios match `chaos/run.sh` (see [`chaos/README.md`](../../chaos/README.md)), and every run starts from a fresh deployment. Faults are injected the Kubernetes way, through the chaos agent of the [exsim-tools](../helm/exsim-tools) chart. That chart is a privileged pod per node in the host PID namespace, and `up.sh` installs it. The same harness runs on EKS from inside the cluster (`deploy/eks/README.md`).
 
 | Compose | kind |
 |---|---|

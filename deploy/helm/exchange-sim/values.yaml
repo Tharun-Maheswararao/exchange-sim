@@ -5,10 +5,13 @@ shards: 2
 
 images:
   # Built by `docker compose build` (or deploy/kind/up.sh) and loaded into the cluster.
-  engine: exsim/engine-node:dev
-  gateway: exsim/gateway:dev
-  riskService: exsim/risk-service:dev
-  mdQueryService: exsim/md-query-service:dev
+  # On EKS: pushed to ECR, with registry set to the ECR registry and tag to the commit.
+  registry: ""
+  tag: dev
+  engine: exsim/engine-node
+  gateway: exsim/gateway
+  riskService: exsim/risk-service
+  mdQueryService: exsim/md-query-service
   pullPolicy: IfNotPresent
 
 # Kafka is run by the Strimzi operator (installed separately, see deploy/kind/up.sh):
@@ -38,11 +41,15 @@ postgres:
   image: postgres:17
   password: exsim-dev-only
   storage: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
   nodePort: 30432
 
 engine:
   leaseTtlMs: 3000
   batchMaxRecords: 2048
+  # Commit batch N on a separate thread while matching batch N+1 (EngineNode); off by default.
+  pipelineCommits: false
   snapshotEveryEvents: 50000
   snapshotIntervalMs: 30000
   snapshotStorage: 1Gi # one volume per node: a node cold-restarts from its own snapshots
@@ -77,6 +84,21 @@ mdQueryService:
   nodePort: 30812
   feedNodePort: 30710
 
-# Spread a shard's two engine nodes over different Kubernetes nodes when there are
-# several ("required" on a real cluster, "preferred" on single-node kind).
+# Spread a shard's two engine nodes (and the Kafka brokers) over different Kubernetes
+# nodes when there are several ("required" on a real cluster, "preferred" on single-node kind).
 antiAffinity: preferred
+
+# NodePort on kind, so the host reaches every service (deploy/kind/cluster.yaml maps the
+# ports); ClusterIP on EKS, where the load generator and harness run inside the cluster.
+serviceType: NodePort
+
+# Storage class for every volume claim; empty means the cluster default.
+storageClass: ""
+
+# Node placement per role: kafka (brokers), engine (engine nodes), edge (gateways, risk,
+# market data, Postgres, Strimzi's entity operator). Each takes nodeSelector and
+# tolerations. Empty on single-node kind; see values-eks.yaml.
+placement:
+  kafka: {}
+  engine: {}
+  edge: {}

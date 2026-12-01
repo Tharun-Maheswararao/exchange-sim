@@ -1,0 +1,71 @@
+{{- if .Values.loadgen.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loadgen
+spec:
+  serviceName: loadgen
+  replicas: 1
+  selector:
+    matchLabels: {app: loadgen}
+  template:
+    metadata:
+      labels: {app: loadgen}
+    spec:
+      serviceAccountName: loadgen
+      terminationGracePeriodSeconds: 5
+      {{- with .Values.loadgen.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.loadgen.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.loadgen.itchS3Uri }}
+      initContainers:
+        - name: fetch-itch
+          image: {{ .Values.awsCliImage }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              [ -s /data/itch/day.itch ] && { echo "ITCH file present"; exit 0; }
+              mkdir -p /data/itch
+              aws s3 cp "{{ .Values.loadgen.itchS3Uri }}" /data/itch/download
+              case "{{ .Values.loadgen.itchS3Uri }}" in
+                *.gz) gunzip -c /data/itch/download > /data/itch/day.itch ;;
+                *) mv /data/itch/download /data/itch/day.itch ;;
+              esac
+              rm -f /data/itch/download
+              ls -l /data/itch
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      {{- end }}
+      containers:
+        - name: loadgen
+          image: {{ include "tools.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sleep", "infinity"]
+          workingDir: /opt/exsim
+          env:
+            - {name: ITCH, value: /data/itch/day.itch}
+            - {name: RESULTS_ROOT, value: /data/results}
+            - {name: NS, value: {{ .Values.exchangeNamespace | quote }}}
+            - {name: TOOLS_NS, value: {{ .Release.Namespace | quote }}}
+            {{- range $k, $v := .Values.loadgen.env }}
+            - {name: {{ $k }}, value: {{ $v | quote }}}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.loadgen.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.storageClass.create }}
+        storageClassName: {{ .Values.storageClass.name }}
+        {{- end }}
+        resources: {requests: {storage: {{ .Values.loadgen.dataStorage }}}}
+{{- end }}

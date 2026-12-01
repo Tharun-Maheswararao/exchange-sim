@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Chaos harness on the kind cluster (deploy/kind). Same scenarios, replay, verifier and C++
-# feed handler as chaos/run.sh; only the stack and the fault injection differ:
+# Chaos harness on Kubernetes: kind from the host, or EKS from the loadgen pod inside the
+# cluster (deploy/helm/exsim-tools). Same scenarios, replay, verifier and C++ feed handler
+# as chaos/run.sh; only the stack and the fault injection differ. Faults go through the
+# chaos agent on the victim's node (deploy/k8s/lib.sh):
 #
-#   kill      SIGKILL to the pod's main process from the kind node; the kubelet restarts
-#             the container in the same pod (same volumes), as for any crashed process
+#   kill      SIGKILL to the pod's main process; the kubelet restarts the container in the
+#             same pod (same volumes), as for any crashed process
 #   pause     SIGSTOP / SIGCONT to that process (what docker pause does on Compose)
 #   partition iptables DROP on the pod's eth0, inside its network namespace: cuts
 #             established connections too, like docker network disconnect
@@ -11,62 +13,37 @@
 #
 #   ITCH=/path/to/file chaos/run-k8s.sh <scenario> <runs> [paced-minutes]
 #
-# Every run starts from a fresh deployment (chart uninstalled, volumes deleted). Results:
-# build/chaos-k8s/<scenario>/results.jsonl.
+# Environment: SHARDS (default 2), LEASE_MS (default 3000; must match the chart's
+# engine.leaseTtlMs), RESET_MODE (reset, the default, or soft-reset), HELM_ARGS (passed to
+# deploy/k8s/deploy.sh), SYMBOLS, RESULTS_ROOT (default build).
+#
+# Every run starts from a fresh deployment. Results: <RESULTS_ROOT>/chaos-k8s/<scenario>/results.jsonl.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. deploy/k8s/lib.sh
 
 SCENARIO=${1:?scenario}
 RUNS=${2:?runs}
 if [ "$SCENARIO" = 5 ]; then MINUTES=${3:-2}; else MINUTES=${3:-1}; fi
 : "${ITCH:?set ITCH to the ITCH 5.0 file}"
 SYMBOLS=${SYMBOLS:-AAPL,AMD,TSLA,NIO,MSFT,MU,FB,AMZN,INTC,NVDA}
-LEASE_MS=3000
-NS=exsim
-NODE=exsim-control-plane # the kind node container
-RESULTS=build/chaos-k8s/$SCENARIO
+LEASE_MS=${LEASE_MS:-3000}
+TARGET=${TARGET:-$(in_cluster && echo in-cluster || echo kind)}
+RESULTS=${RESULTS_ROOT:-build}/chaos-k8s/$SCENARIO
 mkdir -p "$RESULTS"
-K=(kubectl -n "$NS")
-
-./gradlew installDist -q --console=plain || exit 1
 FEED_HANDLER=build/feed-handler/exsim_subscriber
-cmake -S integration/feed-handler -B build/feed-handler ${FH_SOURCE_DIR:+-DFH_SOURCE_DIR="$FH_SOURCE_DIR"} > /dev/null || exit 1
-cmake --build build/feed-handler -j 4 > /dev/null || exit 1
-deploy/kind/up.sh images > /dev/null || exit 1 # this checkout's services, loaded into kind
+REPLAYER=replayer/build/install/replayer/bin/replayer
+VERIFIER=verifier/build/install/verifier/bin/verifier
 
-port_of() {
-  case "$1" in engine-0-0) echo 9101 ;; engine-0-1) echo 9102 ;; engine-1-0) echo 9103 ;; engine-1-1) echo 9104 ;; esac
-}
-nodes_of() { echo "engine-$1-0 engine-$1-1"; }
-status() { curl -s --max-time 1 "localhost:$(port_of "$1")/status"; }
-field() { sed -n "s/.*\"$2\":\"\{0,1\}\([^\",}]*\).*/\1/p" <<<"$1"; }
-now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
-
-role_node() {
-  for n in $(nodes_of "$1"); do
-    if [ "$(field "$(status "$n")" role)" = "$2" ]; then echo "$n"; return; fi
-  done
-}
-
-# Host PID (in the kind node's PID namespace) of a pod's main container.
-pod_pid() { # pod_pid <pod> <container>
-  local cid
-  cid=$(docker exec "$NODE" crictl ps -q --label "io.kubernetes.pod.name=$1" --label "io.kubernetes.container.name=$2" | head -1)
-  docker exec "$NODE" crictl inspect --output go-template --template '{{.info.pid}}' "$cid"
-}
-container_of() { case "$1" in engine-*) echo engine ;; gateway-*) echo gateway ;; exsim-combined-*) echo kafka ;; *) echo "$1" ;; esac; }
-deploy_pod() { "${K[@]}" get pod -l "app=$1" -o jsonpath='{.items[0].metadata.name}'; }
-sig() { docker exec "$NODE" kill "-$1" "$(pod_pid "$2" "$(container_of "$2")")"; }   # sig <SIGNAL> <pod> [container]
-sig_c() { docker exec "$NODE" kill "-$1" "$(pod_pid "$2" "$3")"; }
-partition() { # partition <pod> <add|del>
-  local pid op; pid=$(pod_pid "$1" "$(container_of "$1")")
-  op=$([ "$2" = add ] && echo -I || echo -D)
-  docker exec "$NODE" nsenter -t "$pid" -n iptables "$op" INPUT -i eth0 -j DROP
-  docker exec "$NODE" nsenter -t "$pid" -n iptables "$op" OUTPUT -o eth0 -j DROP
-}
+if ! in_cluster; then # build this checkout; in the cluster, the loadgen image has it all
+  ./gradlew installDist -q --console=plain || exit 1
+  cmake -S integration/feed-handler -B build/feed-handler ${FH_SOURCE_DIR:+-DFH_SOURCE_DIR="$FH_SOURCE_DIR"} > /dev/null || exit 1
+  cmake --build build/feed-handler -j 4 > /dev/null || exit 1
+  deploy/kind/up.sh images > /dev/null || exit 1 # this checkout's services, loaded into kind
+fi
 
 reset_stack() {
-  deploy/kind/up.sh reset > "$RESULTS/last-reset.log" 2>&1
+  deploy/k8s/deploy.sh "${RESET_MODE:-reset}" > "$RESULTS/last-reset.log" 2>&1
 }
 
 failover_ms() {
@@ -86,20 +63,20 @@ failover_ms() {
 for run in $(seq 1 "$RUNS"); do
   OUT=$RESULTS/run-$run
   rm -rf "$OUT"; mkdir -p "$OUT"
-  echo "--- scenario $SCENARIO run $run/$RUNS (kind)"
+  echo "--- scenario $SCENARIO run $run/$RUNS ($TARGET)"
   if ! reset_stack; then echo "stack did not start (see $RESULTS/last-reset.log)"; continue; fi
 
-  "$FEED_HANDLER" --port 7100 --shards 2 --out "$OUT/feed-digests.json" --max-seconds 900 > "$OUT/feed-handler.log" 2>&1 &
+  "$FEED_HANDLER" --host "$FEED_HOST" --port "$FEED_PORT" --shards "$SHARDS" --out "$OUT/feed-digests.json" --max-seconds 900 > "$OUT/feed-handler.log" 2>&1 &
   FEED_PID=$!
-  replayer/build/install/replayer/bin/replayer replay --itch "$ITCH" --symbols "$SYMBOLS" \
+  "$REPLAYER" replay --itch "$ITCH" --symbols "$SYMBOLS" --gateway "$GATEWAYS" \
     --minutes "$MINUTES" --out "$OUT" > "$OUT/replay.log" 2>&1 &
   REPLAY_PID=$!
 
-  SHARD=$((RANDOM % 2))
+  SHARD=$((RANDOM % SHARDS))
   if [ "$SCENARIO" = 10 ]; then DELAY=$((5 + RANDOM % 11)); else DELAY=$((10 + RANDOM % 36)); fi
   VARIANT=none; VICTIM=none; FAULT_MS=0; FAILOVER=-1; EXPECT_FENCING=false; EXTRA=""; VERIFY_ARGS=""
   if [ "$SCENARIO" = 9 ]; then
-    replayer/build/install/replayer/bin/replayer md-subscribe --seconds 75 --sleep-ms 5 > "$OUT/slow-subscriber.log" 2>&1 &
+    "$REPLAYER" md-subscribe --feed "$FEED_HOST:$FEED_PORT" --seconds 75 --sleep-ms 5 > "$OUT/slow-subscriber.log" 2>&1 &
   fi
   sleep "$DELAY"
   PRIMARY=$(role_node "$SHARD" PRIMARY)
@@ -180,9 +157,9 @@ for run in $(seq 1 "$RUNS"); do
       VICTIM=risk-service; VARIANT=risk-sigkill-then-kill-switch
       sig_c KILL "$(deploy_pod risk-service)" risk-service
       sleep 3
-      for _ in $(seq 1 90); do curl -s --max-time 1 localhost:8081/health | grep -q UP && break; sleep 1; done
+      for _ in $(seq 1 90); do curl -s --max-time 1 "$RISK/health" | grep -q UP && break; sleep 1; done
       KILLED=$((1 + RANDOM % 32))
-      curl -s -X POST "localhost:8081/kill/$KILLED" > /dev/null
+      curl -s -X POST "$RISK/kill/$KILLED" > /dev/null
       VERIFY_ARGS="--killed-account $KILLED"
       EXTRA=$(printf ',"killedAccount":%d' "$KILLED")
       ;;
@@ -199,15 +176,16 @@ for run in $(seq 1 "$RUNS"); do
 
   wait "$REPLAY_PID"
   NO_RESPONSE=$(sed -n 's/^no response: *\([0-9,]*\).*/\1/p' "$OUT/replay.log" | tr -d ,)
-  verifier/build/install/verifier/bin/verifier end-of-day > "$OUT/end-of-day.log" 2>&1
+  "$VERIFIER" end-of-day --bootstrap "$BOOTSTRAP" --shards "$SHARDS" > "$OUT/end-of-day.log" 2>&1
   for _ in $(seq 1 120); do kill -0 "$FEED_PID" 2>/dev/null || break; sleep 1; done
-  kill "$FEED_PID" 2>/dev/null; wait "$FEED_PID" 2>/dev/null
+  kill "$FEED_PID" 2>/dev/null; sleep 2; kill -9 "$FEED_PID" 2>/dev/null; wait "$FEED_PID" 2>/dev/null
   # shellcheck disable=SC2086
-  verifier/build/install/verifier/bin/verifier check --replay "$OUT" --expect-fencing "$EXPECT_FENCING" $VERIFY_ARGS \
+  "$VERIFIER" check --replay "$OUT" --expect-fencing "$EXPECT_FENCING" $VERIFY_ARGS \
+    --bootstrap "$BOOTSTRAP" --shards "$SHARDS" --engines "$(engines_csv)" --pg "$PG_URL" \
     --feed-digests "$OUT/feed-digests.json" > "$OUT/verify.log" 2>&1
   VERIFY=$([ $? -eq 0 ] && echo pass || echo fail)
   if [ "$SCENARIO" = 9 ]; then
-    FEED=$(curl -s --max-time 2 localhost:8082/feed)
+    FEED=$(curl -s --max-time 2 "$MD/feed")
     CONFLATIONS=$(field "$FEED" conflations); DISCONNECTS=$(field "$FEED" disconnects); HEAP=$(field "$FEED" maxHeapUsedMb)
     EXTRA=$(printf ',"conflations":%s,"disconnects":%s,"mdMaxHeapMb":%s' "${CONFLATIONS:-0}" "${DISCONNECTS:-0}" "${HEAP:-0}")
     if [ "${CONFLATIONS:-0}" -eq 0 ] && [ "${DISCONNECTS:-0}" -eq 0 ]; then VERIFY=fail; fi
@@ -219,12 +197,14 @@ for run in $(seq 1 "$RUNS"); do
   gzip -f "$OUT/pods.log"
   "${K[@]}" get pods -o wide > "$OUT/pods.txt" 2>&1
 
-  LINE=$(printf '{"scenario":"%s","target":"kind","run":%d,"shard":%d,"victim":"%s","variant":"%s","faultDelaySec":%d,"failoverMs":%s,"noResponse":%s%s,"verify":"%s"}' \
-    "$SCENARIO" "$run" "$SHARD" "$VICTIM" "$VARIANT" "$DELAY" "$FAILOVER" "${NO_RESPONSE:-null}" "$EXTRA" "$VERIFY")
+  LINE=$(printf '{"scenario":"%s","target":"%s","shards":%d,"leaseMs":%d,"run":%d,"shard":%d,"victim":"%s","variant":"%s","faultDelaySec":%d,"failoverMs":%s,"noResponse":%s%s,"verify":"%s"}' \
+    "$SCENARIO" "$TARGET" "$SHARDS" "$LEASE_MS" "$run" "$SHARD" "$VICTIM" "$VARIANT" "$DELAY" "$FAILOVER" "${NO_RESPONSE:-null}" "$EXTRA" "$VERIFY")
   echo "$LINE" | tee -a "$RESULTS/results.jsonl"
   [ "$VERIFY" = fail ] && grep FAIL "$OUT/verify.log"
 done
 
-PASSED=$(grep -c '"verify":"pass"' "$RESULTS/results.jsonl" 2>/dev/null || echo 0)
+touch "$RESULTS/results.jsonl"
+PASSED=$(grep -c '"verify":"pass"' "$RESULTS/results.jsonl")
 TOTAL=$(wc -l < "$RESULTS/results.jsonl" | tr -d ' ')
-echo "scenario $SCENARIO (kind): $PASSED/$TOTAL runs passed"
+echo "scenario $SCENARIO ($TARGET): $PASSED/$TOTAL runs passed (of $RUNS started)"
+[ "$PASSED" -eq "$RUNS" ] # the exit code tells a workflow step whether every run passed

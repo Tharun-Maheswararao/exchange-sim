@@ -12,6 +12,12 @@
 ITCH=/path/to/12302019.NASDAQ_ITCH50 chaos/run.sh <scenario> <runs> [paced-minutes]
 ```
 
+`chaos/run-k8s.sh` runs the same scenarios on Kubernetes. It works in two places:
+- on kind, from the host (see `deploy/kind/README.md`),
+- on EKS, from the loadgen pod inside the cluster (see `deploy/eks/README.md`).
+
+It injects faults through a chaos agent: a privileged pod on every node, in the host PID namespace. The agent finds a container's main process by its container ID, then either signals it or enters its network namespace to add iptables rules. Everything it needs comes from `deploy/k8s/lib.sh`.
+
 ## What one run does
 
 0. Builds the services and the C++ feed handler (once per invocation). Set `FH_SOURCE_DIR` to build it against a local itch_feed_handler checkout.

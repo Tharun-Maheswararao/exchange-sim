@@ -1,0 +1,43 @@
+# Installed once per cluster, in its own namespace (exsim-tools), so redeploying the
+# exchange (namespace exsim) never touches it:
+#
+#   helm upgrade --install exsim-tools deploy/helm/exsim-tools -n exsim-tools --create-namespace
+#
+# loadgen: one pod with the replayer, the verifier, the C++ feed handler, kubectl, helm and
+#   this repository's scripts. It runs the chaos harness and the benchmarks from inside the
+#   cluster, and may redeploy the exchange (namespace exsim).
+# chaos agent: a privileged pod on every node, in the host PID namespace, through which
+#   the harness signals processes and partitions pods (deploy/k8s/lib.sh).
+
+exchangeNamespace: exsim
+
+image:
+  registry: ""
+  repository: exsim/loadgen
+  tag: dev
+  pullPolicy: IfNotPresent
+
+loadgen:
+  enabled: true
+  dataStorage: 20Gi # the filtered ITCH file and the results
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+  # Where the init container fetches the filtered ITCH file from, if the volume does not
+  # have it yet (s3://bucket/key, read with the pod's EKS Pod Identity role). Empty: copy it
+  # in yourself (kubectl cp), as on kind.
+  itchS3Uri: ""
+  nodeSelector: {}
+  tolerations: []
+  env: {} # extra environment for the harness (HELM_ARGS, run id, ...)
+
+awsCliImage: public.ecr.aws/aws-cli/aws-cli:2.31.11
+
+chaosAgent:
+  enabled: true
+
+# A gp3 storage class whose volumes carry the cost tags, so the teardown and the nightly
+# sweeper can find any that are left. EKS only (the EBS CSI driver).
+storageClass:
+  create: false
+  name: gp3-exsim
+  tags: {} # e.g. {project: exchange-sim, run-id: "123"}

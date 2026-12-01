@@ -688,8 +688,9 @@ The rest of the plan depends on these documents, so this week is required.
 
 ### Week 6 · Jan 22 – 28 · AWS benchmark and write-up
 
-- [ ] Terraform for EKS: node groups, remote state with locking, OIDC role, tags, budget alert
-- [ ] GitHub Actions benchmark workflow with ordered teardown and the nightly sweeper
+- [x] Terraform for EKS: node groups, remote state with locking, OIDC role, tags, budget alert. *Remote state uses S3's native locking (no DynamoDB table). Nodes run in one availability zone: no cross-zone transfer charges, at the cost of zone-outage tolerance. The bootstrap stack is applied.*
+- [x] GitHub Actions benchmark workflow with ordered teardown and the nightly sweeper. *The load generator, verifier, C++ feed handler and chaos harness run inside the cluster (`deploy/helm/exsim-tools`), with faults injected through a privileged chaos agent per node. The whole path was rehearsed on kind first.*
+- [x] Pipelined commits (moved here from Week 5): commit batch N on a separate thread while matching batch N+1. *Behind a flag, off by default. Scenarios 1, 2, 3 and 10 passed 5/5 each on Compose with it on; the EKS sweep compares both modes.*
 - [ ] Benchmark run: throughput sweep, shard scaling, batch-size chart, failover at leases of 2 s, 5 s and 10 s, final chaos runs
 - [ ] README: architecture diagram, design decisions, results tables, the overshoot bound, known limits (Postgres halt, static sharding)
 - [ ] Fill in the resume bullets with measured numbers

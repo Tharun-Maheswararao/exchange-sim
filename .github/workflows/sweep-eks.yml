@@ -1,0 +1,68 @@
+name: sweep-eks
+
+# Safety net (plan section 16): every night, delete anything a benchmark run left behind.
+# A run's cluster older than MAX_AGE_HOURS is destroyed with its own Terraform state; then
+# any EBS volume or load balancer tagged project=exchange-sim (except the bootstrap stack's
+# resources, tagged run-id=bootstrap) that is not in use is deleted.
+
+on:
+  schedule:
+    - cron: "0 9 * * *" # 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: bench-eks # never while a benchmark is running
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  MAX_AGE_HOURS: 10
+
+jobs:
+  sweep:
+    if: vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_wrapper: false}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Destroy old clusters
+        run: |
+          now=$(date +%s)
+          for c in $(aws eks list-clusters --query 'clusters[?starts_with(@, `exsim-`)]' --output text); do
+            created=$(aws eks describe-cluster --name "$c" --query cluster.createdAt --output text)
+            age_h=$(( (now - $(date -d "$created" +%s)) / 3600 ))
+            run_id=$(aws eks describe-cluster --name "$c" --query 'cluster.tags."run-id"' --output text)
+            echo "$c: run $run_id, ${age_h} h old"
+            [ "$age_h" -lt "$MAX_AGE_HOURS" ] && continue
+            echo "::warning::destroying $c, left over from run $run_id"
+            (cd deploy/eks/terraform/cluster && rm -rf .terraform && terraform init -input=false \
+              -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="key=runs/$run_id.tfstate" \
+              -backend-config="region=$AWS_REGION" > /dev/null)
+            CLUSTER=$c RUN_ID=$run_id deploy/eks/teardown.sh || echo "::error::could not destroy $c"
+          done
+
+      - name: Delete stray volumes and load balancers
+        run: |
+          for v in $(aws ec2 describe-volumes --filters Name=tag:project,Values=exchange-sim Name=status,Values=available \
+              --query 'Volumes[].VolumeId' --output text); do
+            echo "::warning::deleting volume $v"; aws ec2 delete-volume --volume-id "$v" || true
+          done
+          for arn in $(aws resourcegroupstaggingapi get-resources --resource-type-filters elasticloadbalancing:loadbalancer \
+              --tag-filters Key=project,Values=exchange-sim --query 'ResourceTagMappingList[].ResourceARN' --output text); do
+            echo "::warning::deleting load balancer $arn"; aws elbv2 delete-load-balancer --load-balancer-arn "$arn" || true
+          done
+          echo "Tagged resources still present:"
+          aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=exchange-sim \
+            --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' | grep -v ':ecr:\|:s3:::\|:budgets::' || true

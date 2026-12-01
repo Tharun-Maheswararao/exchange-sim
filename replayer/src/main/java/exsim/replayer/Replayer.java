@@ -26,6 +26,7 @@ import java.util.concurrent.locks.LockSupport;
  *                   [--speed 1.0] [--ff-rate 20000] [--gateway localhost:7001,localhost:7002]
  *                   [--accounts 32] [--out build/replay]
  *   replayer resume-check [--session 1] [--shards 2] [--gateway localhost:7001] [--out build/replay]
+ *   replayer filter --itch FILE --symbols AAPL,MSFT [--until 10:00:00] --out FILE
  * </pre>
  *
  * Messages before {@code --start} are sent as fast as {@code --ff-rate} allows, to build the
@@ -55,7 +56,52 @@ public final class Replayer {
             case "replay" -> replay(Path.of(require(opts, "itch")), opts);
             case "resume-check" -> resumeCheck(opts);
             case "md-subscribe" -> mdSubscribe(opts);
+            case "filter" -> filter(Path.of(require(opts, "itch")), opts);
             default -> throw new IllegalArgumentException("unknown mode " + args[0]);
+        }
+    }
+
+    // ---- filter: a smaller ITCH file for the replayed symbols ----------------------------
+
+    /**
+     * Writes an ITCH file with only what a replay of {@code --symbols} reads: the messages
+     * of those symbols (by stock locate), the market-wide ones (locate 0), up to
+     * {@code --until}. Replaying the result gives the same orders as replaying the whole
+     * day, from a file small enough to ship to a cluster.
+     */
+    static void filter(Path itch, Map<String, String> opts) throws IOException {
+        Set<String> symbols = new LinkedHashSet<>(Arrays.asList(require(opts, "symbols").split(",")));
+        long untilNs = nanosOf(opts.getOrDefault("until", "10:00:00"));
+        Path out = Path.of(require(opts, "out"));
+        boolean[] keep = new boolean[65536];
+        keep[0] = true;
+        long[] kept = new long[1];
+        Set<String> found = new LinkedHashSet<>();
+        try (java.io.DataOutputStream w = new java.io.DataOutputStream(
+                new java.io.BufferedOutputStream(Files.newOutputStream(out), 1 << 20))) {
+            long read = ItchReader.read(itch, (m, len) -> {
+                if (ItchReader.timestamp(m) >= untilNs) {
+                    return false;
+                }
+                int locate = ItchReader.u16(m, 1);
+                if (m[0] == 'R' && symbols.contains(ItchReader.symbol(m, 11))) {
+                    keep[locate] = true;
+                    found.add(ItchReader.symbol(m, 11));
+                }
+                if (keep[locate]) {
+                    w.writeShort(len);
+                    w.write(m, 0, len);
+                    kept[0]++;
+                }
+                return true;
+            });
+            System.out.printf("read %,d messages, kept %,d for %d of %d symbols -> %s%n", read, kept[0],
+                    found.size(), symbols.size(), out);
+        }
+        if (found.size() != symbols.size()) {
+            Set<String> missing = new LinkedHashSet<>(symbols);
+            missing.removeAll(found);
+            throw new IllegalArgumentException("symbols not in the ITCH directory: " + missing);
         }
     }
 

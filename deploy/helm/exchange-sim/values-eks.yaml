@@ -1,0 +1,72 @@
+# EKS overrides (deploy/eks/README.md). Layered over values.yaml:
+#
+#   helm upgrade --install exsim deploy/helm/exchange-sim -n exsim \
+#     -f deploy/helm/exchange-sim/values-eks.yaml --set images.registry=<ECR registry> ...
+#
+# Each role runs on its own managed node group (deploy/eks/terraform), labelled
+# exsim/role=<role>. The kafka, engine and loadgen groups are tainted with the same key, so
+# nothing else lands on them; the edge group is untainted and also runs the cluster add-ons
+# and the Strimzi operator.
+#
+#   kafka    3 × m7i.xlarge   (4 vCPU, 16 GiB): one broker each
+#   engine   4 × c7i.2xlarge  (8 vCPU, 16 GiB): up to 8 shards × 2 engine nodes
+#   edge     2 × c7i.xlarge   (4 vCPU, 8 GiB):  gateways, risk, market data, Postgres
+#   loadgen  2 × c7i.2xlarge  (spot):           replayer, verifier, C++ feed handler
+
+images:
+  registry: "" # set by the workflow: <account>.dkr.ecr.<region>.amazonaws.com
+  tag: ""      # set by the workflow: the commit being benchmarked
+  pullPolicy: IfNotPresent
+
+serviceType: ClusterIP
+storageClass: gp3-exsim # created by the exsim-tools chart, with the run's cost tags
+antiAffinity: required
+
+placement:
+  kafka:
+    nodeSelector: {exsim/role: kafka}
+    tolerations: [{key: exsim/role, operator: Equal, value: kafka, effect: NoSchedule}]
+  engine:
+    nodeSelector: {exsim/role: engine}
+    tolerations: [{key: exsim/role, operator: Equal, value: engine, effect: NoSchedule}]
+  edge:
+    nodeSelector: {exsim/role: edge}
+
+kafka:
+  storage: 100Gi # gp3: 3,000 IOPS and 125 MB/s whatever the size
+  heap: 4g
+  resources:
+    requests: {cpu: "3", memory: 10Gi}
+  topicOperator:
+    heap: 256m
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+  external:
+    enabled: false
+
+postgres:
+  storage: 20Gi
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+
+engine:
+  snapshotStorage: 5Gi
+  # Four engine nodes fit one c7i.2xlarge with room for the node's own daemons.
+  javaOpts: "-Xms2g -Xmx2g -XX:+UseZGC -XX:+AlwaysPreTouch"
+  resources:
+    requests: {cpu: 1750m, memory: 3Gi}
+
+gateway:
+  javaOpts: "-Xms1g -Xmx1g -XX:+UseZGC -XX:+AlwaysPreTouch"
+  resources:
+    requests: {cpu: 1500m, memory: 1536Mi}
+
+riskService:
+  javaOpts: "-Xmx512m -XX:+UseSerialGC"
+  resources:
+    requests: {cpu: 300m, memory: 768Mi}
+
+mdQueryService:
+  javaOpts: "-Xmx512m -XX:+UseSerialGC"
+  resources:
+    requests: {cpu: 300m, memory: 768Mi}

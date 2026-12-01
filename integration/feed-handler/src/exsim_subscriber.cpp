@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -126,8 +127,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::signal(SIGTERM, on_signal);
-    std::signal(SIGINT, on_signal);
+    // No SA_RESTART: a signal interrupts a blocking call, so the loop sees g_stop at once.
+    struct sigaction sa {};
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    ::sigaction(SIGTERM, &sa, nullptr);
+    ::sigaction(SIGINT, &sa, nullptr);
 
     exsim::FeedSession session;
     const auto deadline = Clock::now() + std::chrono::seconds(o.max_seconds);
@@ -159,8 +165,13 @@ int main(int argc, char** argv) {
             if (done() && Clock::now() - last_data >= std::chrono::milliseconds(o.idle_exit_ms)) break;
             continue;
         }
+        if (r < 0) continue;  // interrupted by a signal: the loop condition decides
         uint8_t chunk[1 << 16];
-        ssize_t n = r > 0 ? ::recv(fd, chunk, sizeof chunk, 0) : -1;
+        // Never block here: the loop must keep checking the deadline and the exit conditions.
+        // (A blocking recv was once seen to hang on a quiet connection after poll said
+        // readable, which held a chaos run until the job's timeout.)
+        ssize_t n = ::recv(fd, chunk, sizeof chunk, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
         if (n <= 0) {  // feed service gone: reconnect, its snapshot rebuilds the books
             ::close(fd);
             fd = -1;

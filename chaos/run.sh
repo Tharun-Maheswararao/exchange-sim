@@ -231,7 +231,7 @@ for run in $(seq 1 "$RUNS"); do
   verifier/build/install/verifier/bin/verifier end-of-day > "$OUT/end-of-day.log" 2>&1
   # The feed handler exits once the EndOfDay digests and cancels have arrived.
   for _ in $(seq 1 120); do kill -0 "$FEED_PID" 2>/dev/null || break; sleep 1; done
-  kill "$FEED_PID" 2>/dev/null; wait "$FEED_PID" 2>/dev/null
+  kill "$FEED_PID" 2>/dev/null; sleep 2; kill -9 "$FEED_PID" 2>/dev/null; wait "$FEED_PID" 2>/dev/null
   # shellcheck disable=SC2086
   verifier/build/install/verifier/bin/verifier check --replay "$OUT" --expect-fencing "$EXPECT_FENCING" $VERIFY_ARGS \
     --feed-digests "$OUT/feed-digests.json" \

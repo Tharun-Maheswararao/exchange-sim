@@ -3,3 +3,14 @@
 !gateway/build/install/
 !risk-service/build/install/
 !md-query-service/build/install/
+# loadgen image (deploy/docker/loadgen.Dockerfile)
+!replayer/build/install/
+!verifier/build/install/
+!integration/feed-handler/CMakeLists.txt
+!integration/feed-handler/src/
+!integration/feed-handler/tests/
+!deploy/k8s/
+!deploy/helm/
+!chaos/
+!bench/*.sh
+!bench/*.py

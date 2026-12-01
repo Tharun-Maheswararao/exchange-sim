@@ -21,12 +21,13 @@ spec:
       labels: {app: {{ $s.name }}}
     spec:
       terminationGracePeriodSeconds: 5
+      {{- with (include "exsim.placement" (dict "root" $ "role" "edge")) }}{{ . | nindent 6 }}{{- end }}
       initContainers:
         {{- include "exsim.waitForKafka" $ | nindent 8 }}
         {{- include "exsim.waitForPostgres" $ | nindent 8 }}
       containers:
         - name: {{ $s.name }}
-          image: {{ $s.image }}
+          image: {{ include "exsim.image" (dict "root" $ "repo" $s.image) }}
           imagePullPolicy: {{ $.Values.images.pullPolicy }}
           env:
             - {name: BOOTSTRAP, value: {{ include "exsim.bootstrap" $ | quote }}}
@@ -50,12 +51,12 @@ kind: Service
 metadata:
   name: {{ $s.name }}
 spec:
-  type: NodePort
+  type: {{ $.Values.serviceType }}
   selector: {app: {{ $s.name }}}
   ports:
-    - {name: http, port: {{ $s.port }}, targetPort: {{ $s.port }}, nodePort: {{ $s.cfg.nodePort }}}
+    - {name: http, port: {{ $s.port }}, targetPort: {{ $s.port }}{{ include "exsim.nodePort" (dict "root" $ "port" $s.cfg.nodePort) }}}
     {{- if eq $s.name "md-query-service" }}
-    - {name: feed, port: 7100, targetPort: 7100, nodePort: {{ $s.cfg.feedNodePort }}}
+    - {name: feed, port: 7100, targetPort: 7100{{ include "exsim.nodePort" (dict "root" $ "port" $s.cfg.feedNodePort) }}}
     {{- end }}
 ---
 {{- end }}

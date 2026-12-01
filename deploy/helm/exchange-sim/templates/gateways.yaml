@@ -18,12 +18,23 @@ spec:
       labels: {app: gateway}
     spec:
       terminationGracePeriodSeconds: 5
+      {{- with (include "exsim.placement" (dict "root" . "role" "edge")) }}{{ . | nindent 6 }}{{- end }}
+      {{- if gt (int .Values.gateway.replicas) 1 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels: {app: gateway}
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
       initContainers:
         {{- include "exsim.waitForKafka" . | nindent 8 }}
         {{- include "exsim.waitForPostgres" . | nindent 8 }}
       containers:
         - name: gateway
-          image: {{ .Values.images.gateway }}
+          image: {{ include "exsim.image" (dict "root" . "repo" .Values.images.gateway) }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             - name: GATEWAY_ID
@@ -53,11 +64,11 @@ metadata:
     {{- include "exsim.labels" $ | nindent 4 }}
     metrics: gateway
 spec:
-  type: NodePort
+  type: {{ $.Values.serviceType }}
   selector:
     statefulset.kubernetes.io/pod-name: gateway-{{ $i }}
   ports:
-    - {name: orders, port: 7001, targetPort: 7001, nodePort: {{ add $.Values.gateway.clientNodePortBase $i }}}
-    - {name: metrics, port: 9200, targetPort: 9200, nodePort: {{ add $.Values.gateway.metricsNodePortBase $i }}}
+    - {name: orders, port: 7001, targetPort: 7001{{ include "exsim.nodePort" (dict "root" $ "port" (add $.Values.gateway.clientNodePortBase $i)) }}}
+    - {name: metrics, port: 9200, targetPort: 9200{{ include "exsim.nodePort" (dict "root" $ "port" (add $.Values.gateway.metricsNodePortBase $i)) }}}
 ---
 {{- end }}

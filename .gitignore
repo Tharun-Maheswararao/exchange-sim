@@ -22,5 +22,11 @@ data/
 # Secrets
 .env
 *.pem
-terraform.tfstate*
+
+# Terraform (deploy/eks/terraform): providers, local bootstrap state, and variables that may
+# hold personal values (the budget e-mail address). The provider lock files are committed.
 .terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

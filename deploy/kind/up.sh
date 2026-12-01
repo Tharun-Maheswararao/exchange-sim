@@ -6,6 +6,9 @@
 #   deploy/kind/up.sh reset    redeploy from empty topics, tables and snapshots (same images)
 #   deploy/kind/up.sh down     delete the cluster
 #
+# The deployment itself (and its waits) is deploy/k8s/deploy.sh, shared with EKS. `up` also
+# installs deploy/helm/exsim-tools (the chaos agent that chaos/run-k8s.sh injects faults with).
+#
 # Requires kind, kubectl, helm and Docker. Stop the Compose stack first (same host ports).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -13,13 +16,24 @@ cd "$(dirname "$0")/../.."
 CLUSTER=exsim
 NS=exsim
 STRIMZI_VERSION=${STRIMZI_VERSION:-1.3.1} # supports Kafka 4.2.x and 4.3.x
-IMAGES=(exsim/engine-node:dev exsim/gateway:dev exsim/risk-service:dev exsim/md-query-service:dev)
+IMAGES=(exsim/engine-node:dev exsim/gateway:dev exsim/risk-service:dev exsim/md-query-service:dev exsim/loadgen:dev)
 COMPOSE=(docker compose --progress quiet -f deploy/compose/docker-compose.yml)
 
 build_images() {
   ./gradlew installDist -q --console=plain
   "${COMPOSE[@]}" build engine-0a gateway-a risk-service md-query-service
+  docker build -q -f deploy/docker/loadgen.Dockerfile -t exsim/loadgen:dev . > /dev/null
   kind load docker-image "${IMAGES[@]}" --name "$CLUSTER"
+}
+
+# The chaos agent (and an idle loadgen pod), in their own namespace (deploy/helm/exsim-tools).
+install_tools() {
+  # The VM is nearly full with the exchange: cap the replayer's heap (the verifier, which
+  # holds the logs in memory, runs after the replayer has exited), and request enough memory
+  # that the loadgen pod is not the OOM killer's first pick.
+  helm upgrade --install exsim-tools deploy/helm/exsim-tools -n exsim-tools --create-namespace \
+    --set loadgen.resources.requests.cpu=100m --set loadgen.resources.requests.memory=1Gi \
+    --set-string loadgen.env.REPLAYER_OPTS=-Xmx512m --set-string loadgen.env.VERIFIER_OPTS=-Xmx1536m --wait
 }
 
 case "${1:-up}" in
@@ -29,26 +43,11 @@ case "${1:-up}" in
     ;;
   images)
     build_images
+    kubectl -n exsim-tools rollout restart daemonset/chaos-agent statefulset/loadgen > /dev/null 2>&1 || true
     exit 0
     ;;
   reset)
-    # KafkaTopics carry the topic operator's finalizer, and the operator goes away with the
-    # Kafka resource, so they can be left terminating. Helm would adopt such a leftover
-    # (same name and release) instead of creating a new one, and the next deployment's
-    # operator would then finish deleting it. So clear the finalizers (the operator puts
-    # them back while it is still running) until every resource is really gone.
-    helm uninstall exsim -n "$NS" --wait --timeout 120s > /dev/null 2>&1 || true
-    gone=false
-    for _ in $(seq 1 120); do
-      left=$(kubectl get kafkatopic,kafka,pods -n "$NS" -o name 2>/dev/null)
-      if [ -z "$left" ]; then gone=true; break; fi
-      for t in $(echo "$left" | grep '^kafkatopic'); do
-        kubectl patch "$t" -n "$NS" --type=merge -p '{"metadata":{"finalizers":null}}' > /dev/null 2>&1 || true
-      done
-      sleep 1
-    done
-    if [ "$gone" != true ]; then echo "previous deployment still terminating:"; echo "$left"; exit 1; fi
-    kubectl delete pvc --all -n "$NS" --wait=true
+    exec deploy/k8s/deploy.sh reset
     ;;
   up)
     "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1 || true
@@ -58,28 +57,11 @@ case "${1:-up}" in
     helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
       --version "$STRIMZI_VERSION" -n strimzi --create-namespace --set watchAnyNamespace=true --wait
     build_images
+    kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+    install_tools
     ;;
   *) echo "usage: up.sh [up|images|reset|down]"; exit 2 ;;
 esac
 
-helm upgrade --install exsim deploy/helm/exchange-sim -n "$NS" --create-namespace
-echo "waiting for Kafka..."
-kubectl wait kafka/exsim -n "$NS" --for=condition=Ready --timeout=900s
-for t in orders exec-reports md-updates risk-limits; do
-  for _ in $(seq 1 60); do kubectl get "kafkatopic/$t" -n "$NS" > /dev/null 2>&1 && break; sleep 1; done
-  kubectl wait "kafkatopic/$t" -n "$NS" --for=condition=Ready --timeout=300s
-done
-echo "waiting for the exchange..."
-kubectl rollout status statefulset/postgres -n "$NS" --timeout=300s
-for s in engine-0 engine-1 gateway; do kubectl rollout status "statefulset/$s" -n "$NS" --timeout=600s; done
-for d in risk-service md-query-service; do kubectl rollout status "deployment/$d" -n "$NS" --timeout=600s; done
-echo "waiting for a primary on every shard..."
-for _ in $(seq 1 120); do
-  primaries=0
-  for port in 9101 9102 9103 9104; do
-    curl -s --max-time 1 "localhost:$port/status" | grep -q '"role":"PRIMARY"' && primaries=$((primaries + 1))
-  done
-  [ "$primaries" -ge 2 ] && break
-  sleep 1
-done
+deploy/k8s/deploy.sh install
 kubectl get pods -n "$NS" -o wide

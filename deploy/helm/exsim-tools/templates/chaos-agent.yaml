@@ -1,0 +1,29 @@
+{{- if .Values.chaosAgent.enabled }}
+# One per node, every node (it tolerates every taint). Privileged and in the host PID
+# namespace, so it can signal any container's process and enter its network namespace.
+# It runs nothing itself: the harness execs into it (deploy/k8s/lib.sh).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: chaos-agent
+spec:
+  selector:
+    matchLabels: {app: chaos-agent}
+  template:
+    metadata:
+      labels: {app: chaos-agent}
+    spec:
+      hostPID: true
+      terminationGracePeriodSeconds: 1
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: agent
+          image: {{ include "tools.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sleep", "infinity"]
+          securityContext:
+            privileged: true
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+{{- end }}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: exsim-tools
+description: Load generator, chaos agent and storage class for running the exchange-sim benchmarks and chaos suite inside a cluster
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,192 @@
+name: bench-eks
+
+# The AWS benchmark (plan sections 15 and 16): create an EKS cluster with Terraform, run the
+# benchmarks and the chaos suite from a load generator inside it, upload the results, and
+# tear everything down, whatever happened before. Started by hand only.
+#
+# Repository variables (from the bootstrap stack's outputs, deploy/eks/README.md):
+# AWS_ROLE_ARN, AWS_REGION, TF_STATE_BUCKET, ITCH_S3_URI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sweep_shards:
+        description: "Shard counts for the throughput sweep (empty: skip)"
+        default: "1 2 4 8"
+      sweep_speeds:
+        description: "Replay speeds, raised until p99 passes the limit"
+        default: "1 2 4 8 16 32"
+      sweep_pipeline:
+        description: "engine.pipelineCommits values the sweep compares"
+        default: "false true"
+      batch_caps:
+        description: "Batch caps for the trade-off chart (empty: skip)"
+        default: "16 128 1024"
+      failover_leases:
+        description: "Lease TTLs in ms for the failover runs (empty: skip)"
+        default: "2000 5000 10000"
+      chaos_scenarios:
+        description: "Chaos scenarios, one run each (empty: skip)"
+        default: "baseline 1 2 3 4 5 6 7 8 9 10 11 12"
+
+permissions:
+  id-token: write # OIDC: assume the AWS role, no static keys
+  contents: read
+
+concurrency:
+  group: bench-eks
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  RUN_ID: ${{ github.run_id }}
+  CLUSTER: exsim-${{ github.run_id }}
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  up:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      registry: ${{ steps.ecr.outputs.registry }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "21"}
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_wrapper: false}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 4500
+
+      - name: Build the services
+        run: ./gradlew installDist --console=plain
+
+      - name: Push the images to ECR
+        id: ecr
+        run: |
+          REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for s in engine-node gateway risk-service md-query-service; do
+            docker build -q -f deploy/docker/Dockerfile --build-arg SERVICE=$s -t "$REGISTRY/exsim/$s:$IMAGE_TAG" .
+            docker push -q "$REGISTRY/exsim/$s:$IMAGE_TAG"
+          done
+          docker build -q -f deploy/docker/loadgen.Dockerfile -t "$REGISTRY/exsim/loadgen:$IMAGE_TAG" .
+          docker push -q "$REGISTRY/exsim/loadgen:$IMAGE_TAG"
+
+      - name: terraform apply
+        working-directory: deploy/eks/terraform/cluster
+        run: |
+          terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=runs/$RUN_ID.tfstate" -backend-config="region=$AWS_REGION"
+          terraform apply -auto-approve -input=false -var run_id="$RUN_ID" -var region="$AWS_REGION" \
+            -var state_bucket="$TF_STATE_BUCKET"
+
+      - name: Strimzi and the load generator
+        env:
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          ITCH_S3_URI: ${{ vars.ITCH_S3_URI }}
+        run: deploy/eks/platform.sh
+
+  bench:
+    needs: up
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 21600
+      - run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER"
+
+      - name: Throughput and shard scaling
+        if: inputs.sweep_shards != ''
+        run: |
+          deploy/eks/in-pod.sh sweep env PIPELINE="${{ inputs.sweep_pipeline }}" \
+            bench/k8s-bench.sh sweep "${{ inputs.sweep_shards }}" "${{ inputs.sweep_speeds }}"
+      - name: Batch-size trade-off
+        if: ${{ !cancelled() && inputs.batch_caps != '' }}
+        run: deploy/eks/in-pod.sh batch bench/k8s-bench.sh batch "${{ inputs.batch_caps }}" 4
+      - name: Failover at several lease TTLs
+        if: ${{ !cancelled() && inputs.failover_leases != '' }}
+        run: deploy/eks/in-pod.sh failover bench/k8s-bench.sh failover "${{ inputs.failover_leases }}" 3
+
+      - name: Collect the results
+        if: always()
+        run: deploy/eks/collect.sh bench
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: bench-results, path: results/}
+
+  chaos:
+    needs: [up, bench]
+    if: ${{ always() && needs.up.result == 'success' && inputs.chaos_scenarios != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 21600
+      - run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER"
+      - name: Chaos suite, one run per scenario, 2 shards, 3 s lease
+        run: |
+          status=0
+          for s in ${{ inputs.chaos_scenarios }}; do
+            deploy/eks/in-pod.sh "chaos-$s" chaos/run-k8s.sh "$s" 1 || status=1
+          done
+          exit $status
+      - name: Collect the results
+        if: always()
+        run: deploy/eks/collect.sh chaos
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: chaos-results, path: results/}
+
+  down:
+    needs: [up, bench, chaos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_wrapper: false}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+
+      - name: Cost estimate (before anything is deleted)
+        if: always()
+        run: |
+          mkdir -p results
+          python3 deploy/eks/cost.py --run-id "$RUN_ID" --cluster "$CLUSTER" --region "$AWS_REGION" | tee results/cost.json
+      - name: terraform init
+        if: always()
+        working-directory: deploy/eks/terraform/cluster
+        run: |
+          terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=runs/$RUN_ID.tfstate" -backend-config="region=$AWS_REGION"
+      - name: Ordered teardown and terraform destroy
+        if: always()
+        run: deploy/eks/teardown.sh
+      - name: Check that nothing tagged with this run is left
+        if: always()
+        run: |
+          left=$(aws resourcegroupstaggingapi get-resources --tag-filters "Key=run-id,Values=$RUN_ID" \
+            --query 'ResourceTagMappingList[].ResourceARN' --output text)
+          echo "${left:-nothing left}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: cost, path: results/}

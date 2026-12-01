@@ -13,12 +13,41 @@ spec:
   storage:
     type: persistent-claim
     size: {{ .Values.kafka.storage }}
+    {{- with .Values.storageClass }}
+    class: {{ . }}
+    {{- end }}
     deleteClaim: true
   jvmOptions:
     "-Xms": {{ .Values.kafka.heap }}
     "-Xmx": {{ .Values.kafka.heap }}
   resources:
     {{- toYaml .Values.kafka.resources | nindent 4 }}
+  {{- if or .Values.placement.kafka.nodeSelector .Values.placement.kafka.tolerations }}
+  template:
+    pod:
+      {{- with .Values.placement.kafka.nodeSelector }}
+      # Strimzi has no nodeSelector field; a required node affinity does the same.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  {{- range $k, $v := . }}
+                  - {key: {{ $k }}, operator: In, values: [{{ $v | quote }}]}
+                  {{- end }}
+        {{- if eq $.Values.antiAffinity "required" }}
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {strimzi.io/name: {{ $.Values.kafka.name }}-kafka}
+              topologyKey: kubernetes.io/hostname
+        {{- end }}
+      {{- end }}
+      {{- with .Values.placement.kafka.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- end }}
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
@@ -60,6 +89,24 @@ spec:
       auto.create.topics.enable: false
       group.initial.rebalance.delay.ms: 0
   entityOperator:
+    {{- with .Values.placement.edge }}
+    template:
+      pod:
+        {{- with .nodeSelector }}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    {{- range $k, $v := . }}
+                    - {key: {{ $k }}, operator: In, values: [{{ $v | quote }}]}
+                    {{- end }}
+        {{- end }}
+        {{- with .tolerations }}
+        tolerations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
     topicOperator:
       jvmOptions:
         "-Xms": {{ .Values.kafka.topicOperator.heap }}
