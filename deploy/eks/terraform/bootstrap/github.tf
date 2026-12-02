@@ -1,5 +1,7 @@
 # The role GitHub Actions assumes through OIDC: only workflow runs on this repository's
-# main branch can assume it.
+# main branch can assume it. The repository uses GitHub's immutable OIDC subject, which
+# names the owner and repository by name and numeric id, so a renamed or re-created
+# repository with the same name cannot assume the role.
 
 resource "aws_iam_openid_connect_provider" "github" {
   count          = var.create_github_oidc_provider ? 1 : 0
@@ -29,7 +31,7 @@ resource "aws_iam_role" "github" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub" = "${var.github_subject_prefix}:ref:refs/heads/main"
         }
       }
     }]

@@ -3,10 +3,14 @@ variable "region" {
   default = "us-east-1"
 }
 
-variable "github_repo" {
-  description = "owner/name of the repository whose main branch may assume the role"
+variable "github_subject_prefix" {
+  description = <<-EOT
+    The OIDC subject prefix of the repository whose main branch may assume the role:
+    gh api repos/<owner>/<repo>/actions/oidc/customization/sub (sub_claim_prefix). With the
+    immutable subject it is repo:<owner>@<owner id>/<repo>@<repo id>.
+  EOT
   type        = string
-  default     = "Tharun-Maheswararao/exchange-sim"
+  default     = "repo:Tharun-Maheswararao@181285189/exchange-sim@1472683841"
 }
 
 variable "budget_usd" {
