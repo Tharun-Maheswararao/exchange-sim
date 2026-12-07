@@ -14,6 +14,22 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 . deploy/k8s/lib.sh
 
+# On failure, record why: which pods are not ready, and what Kubernetes says about them.
+diagnose() {
+  set +e
+  echo "---- deploy failed; pods and recent events in $NS"
+  "${K[@]}" get pods -o wide
+  "${K[@]}" get events --sort-by=.lastTimestamp | tail -30
+  for p in $("${K[@]}" get pods --no-headers | awk '{split($2, r, "/")} r[1] != r[2] || $3 != "Running" {print $1}'); do
+    echo "---- $p"
+    "${K[@]}" describe pod "$p" | sed -n '/^Conditions:/,$p' | tail -25
+    "${K[@]}" logs "$p" --all-containers --tail=20 2>&1
+  done
+}
+# An EXIT trap, not ERR: it also runs when set -e stops the script inside a function, and the
+# readiness polls (curl in command substitutions) fail routinely without counting as failures.
+trap 'rc=$?; [ "$rc" -eq 0 ] || diagnose; exit "$rc"' EXIT
+
 CHART=deploy/helm/exchange-sim
 TOPICS=(orders exec-reports md-updates risk-limits)
 read -r -a EXTRA <<<"${HELM_ARGS:-}"

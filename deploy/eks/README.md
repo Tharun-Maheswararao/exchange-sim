@@ -14,7 +14,9 @@ The benchmark and the chaos suite on a real AWS cluster, with a separate node gr
   | kafka | 3 × m7i.xlarge | one Kafka broker each (Strimzi, KRaft, RF 3) |
   | engine | 4 × c7i.2xlarge | up to 8 shards × 2 engine nodes, primary and standby on different nodes |
   | edge | 2 × c7i.xlarge | gateways, risk, market data, Postgres, the operators |
-  | loadgen | 1 × c7i.2xlarge, spot | replayer, verifier, C++ feed handler, the harness |
+  | loadgen | 1 × c7i.2xlarge | replayer, verifier, C++ feed handler, the harness |
+
+  Every group is on-demand. The load generator was on spot at first, but a reclaim restarts its pod in the middle of a step, and losing a step costs more than spot saves.
 
 **Helm:**
 - the [exsim-tools](../helm/exsim-tools) chart:

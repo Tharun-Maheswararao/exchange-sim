@@ -46,8 +46,14 @@ point() {
   SHARDS=$shards
   local minutes
   minutes=$(python3 -c "print(min(30.0, $speed * $PACED_SECONDS / 60.0))")
+  # A deployment that does not come up is retried once from scratch (Kafka included): in the
+  # first EKS run one timed out and the same deployment came up in 21 s later on.
   if ! SHARDS=$shards HELM_ARGS="$BASE_HELM_ARGS $extra" deploy/k8s/deploy.sh soft-reset > "$dir/deploy.log" 2>&1; then
-    echo "deploy failed (see $dir/deploy.log)"; return 1
+    mv "$dir/deploy.log" "$dir/deploy-failed.log"
+    echo "    deploy failed (see $dir/deploy-failed.log); retrying from a full reset"
+    if ! SHARDS=$shards HELM_ARGS="$BASE_HELM_ARGS $extra" deploy/k8s/deploy.sh reset > "$dir/deploy.log" 2>&1; then
+      echo "deploy failed again (see $dir/deploy.log)"; return 1
+    fi
   fi
   [ -f "$ROOT/environment.txt" ] || environment
   "$REPLAYER" replay --itch "$ITCH" --symbols "$SYMBOLS" --gateway "$GATEWAYS" \

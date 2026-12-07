@@ -33,6 +33,8 @@ variable "admin_principal_arns" {
 
 # One managed node group per role (plan section 15: separate node groups for Kafka, engines,
 # gateways and load generators). Sizes match deploy/helm/exchange-sim/values-eks.yaml.
+# The load generator is on-demand too: it runs the harness for hours, and a spot reclaim
+# restarts its pod and loses the step in progress (it did, in the first full run).
 variable "node_groups" {
   type = map(object({
     instance_types = list(string)
@@ -44,6 +46,6 @@ variable "node_groups" {
     kafka   = { instance_types = ["m7i.xlarge"], size = 3, capacity = "ON_DEMAND", taint = true }
     engine  = { instance_types = ["c7i.2xlarge"], size = 4, capacity = "ON_DEMAND", taint = true }
     edge    = { instance_types = ["c7i.xlarge"], size = 2, capacity = "ON_DEMAND", taint = false }
-    loadgen = { instance_types = ["c7i.2xlarge", "c6i.2xlarge", "m7i.2xlarge"], size = 1, capacity = "SPOT", taint = true }
+    loadgen = { instance_types = ["c7i.2xlarge"], size = 1, capacity = "ON_DEMAND", taint = true }
   }
 }
