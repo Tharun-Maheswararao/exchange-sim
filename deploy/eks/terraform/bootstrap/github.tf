@@ -69,6 +69,9 @@ resource "aws_iam_role_policy" "github" {
         Resource  = "*"
         Condition = { StringEquals = { "iam:AWSServiceName" = ["eks.amazonaws.com", "eks-nodegroup.amazonaws.com", "autoscaling.amazonaws.com", "spot.amazonaws.com"] } }
       },
+      # EKS checks with the caller's own credentials whether its service-linked roles exist
+      # before it creates a node group, and refuses to go on if it may not look.
+      { Sid = "ServiceLinkedRoleRead", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:${data.aws_partition.p.partition}:iam::${local.account}:role/aws-service-role/*" },
       { Sid = "EcrLogin", Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
       {
         Sid    = "EcrPush"

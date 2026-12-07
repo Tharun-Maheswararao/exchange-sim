@@ -621,7 +621,7 @@ The rest of the plan depends on these documents, so this week is required.
 - [x] Pick 10–50 symbols; download one ITCH day; use your C++ handler to count message types per symbol (sizes the replay) *(done with `replayer scan` on the existing ITCH file)*
 - [x] Gradle multi-module repo skeleton; GitHub Actions CI (build + test on every push)
 - [x] Compose skeleton: 3 KRaft brokers, Postgres, MinIO, Prometheus *(MinIO dropped: no longer publishes images; local volume until Week 4)*
-- [ ] If EKS stays in scope: activate the `run-id` cost tag and create the budget alert
+- [x] If EKS stays in scope: activate the `run-id` cost tag and create the budget alert
 
 **Exit:** the four specs are written and re-read once with fresh eyes; the scenario tables exist; CI is green on an empty build.
 

@@ -23,6 +23,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if .Values.loadgen.itchS3Uri }}
+      # Two steps, because the AWS CLI image has no gzip and the loadgen image has no AWS CLI.
+      # Each writes under a temporary name and renames, so a step cut short is redone.
       initContainers:
         - name: fetch-itch
           image: {{ .Values.awsCliImage }}
@@ -31,12 +33,26 @@ spec:
             - |
               set -e
               [ -s /data/itch/day.itch ] && { echo "ITCH file present"; exit 0; }
+              [ -s /data/itch/download ] && { echo "already downloaded"; exit 0; }
               mkdir -p /data/itch
-              aws s3 cp "{{ .Values.loadgen.itchS3Uri }}" /data/itch/download
+              aws s3 cp --no-progress "{{ .Values.loadgen.itchS3Uri }}" /data/itch/download.part
+              mv /data/itch/download.part /data/itch/download
+              ls -l /data/itch
+          volumeMounts:
+            - {name: data, mountPath: /data}
+        - name: unpack-itch
+          image: {{ include "tools.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              [ -s /data/itch/day.itch ] && { echo "ITCH file present"; exit 0; }
               case "{{ .Values.loadgen.itchS3Uri }}" in
-                *.gz) gunzip -c /data/itch/download > /data/itch/day.itch ;;
-                *) mv /data/itch/download /data/itch/day.itch ;;
+                *.gz) gunzip -c /data/itch/download > /data/itch/day.itch.part ;;
+                *) mv /data/itch/download /data/itch/day.itch.part ;;
               esac
+              mv /data/itch/day.itch.part /data/itch/day.itch
               rm -f /data/itch/download
               ls -l /data/itch
           volumeMounts:

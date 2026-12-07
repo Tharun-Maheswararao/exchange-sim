@@ -20,6 +20,18 @@ kubectl create namespace exsim --dry-run=client -o yaml | kubectl apply -f - > /
 # The loadgen pod has its node (c7i.2xlarge, 16 GiB) to itself; the replayer runs ZGC, so its
 # own pauses do not show up in the latency it measures.
 HELM_ARGS="-f deploy/helm/exchange-sim/values-eks.yaml --set images.registry=$ECR_REGISTRY --set images.tag=$IMAGE_TAG"
+# If the tools never become ready, show why before the teardown deletes the evidence.
+diagnose() {
+  echo "::group::exsim-tools did not become ready"
+  kubectl get pods -A -o wide
+  kubectl -n exsim-tools get pvc,events --sort-by=.lastTimestamp 2>&1 | tail -40
+  kubectl -n exsim-tools describe pod loadgen-0 2>&1 | tail -60
+  kubectl -n exsim-tools logs loadgen-0 -c fetch-itch --tail=40 2>&1 || true
+  kubectl -n kube-system get pods -o wide -l 'app.kubernetes.io/name in (aws-ebs-csi-driver,eks-pod-identity-agent)' 2>&1
+  kubectl get csinode -o custom-columns=NODE:.metadata.name,DRIVERS:.spec.drivers[*].name 2>&1
+  echo "::endgroup::"
+}
+trap 'diagnose' ERR
 helm upgrade --install exsim-tools deploy/helm/exsim-tools -n exsim-tools --create-namespace \
   --set image.registry="$ECR_REGISTRY" --set image.tag="$IMAGE_TAG" \
   --set storageClass.create=true --set storageClass.tags.project=exchange-sim --set-string storageClass.tags.run-id="$RUN_ID" \
