@@ -10,6 +10,108 @@ After every chaos test, a verifier proves:
 
 The full design and the week-by-week workplan are in [`docs/plan.md`](docs/plan.md).
 
+## Results at a glance
+
+| | Result |
+|---|---|
+| Chaos runs passing the verifier | **348 of 348** across Docker Compose, kind and AWS EKS (12 fault scenarios, 10 runs each per suite on Compose) |
+| Verified orders (Week 5 Compose suite alone) | 28.3 million orders and 3.0 million fills: 0 lost, 0 duplicated, 0 digest mismatches |
+| Throughput on EKS | about **7,300 orders/s** with client-observed p99 of **84 ms** (2 shards), every order answered |
+| Failover on EKS | lease TTL plus a few hundred ms: median **2.5 s** at a 2 s lease, 5.4 s at 5 s, 10.3 s at 10 s |
+| Cold restart | 0.45 s from a snapshot |
+| ITCH replay fidelity | 90% of Nasdaq's executed volume reproduced for 10 symbols at the open |
+| Cost of an EKS run | about $7 (Terraform cluster created and destroyed by one GitHub Actions run) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    R[Replayer<br/>ITCH as client orders] -- binary TCP --> G[Gateways ×2<br/>sessions, resume,<br/>inline risk]
+    G -- "orders<br/>partition = shard" --> K[(Kafka<br/>3 brokers, RF 3)]
+    RS[Risk service<br/>limits, kill switch] -- "risk-limits, control" --> K
+    K -- orders --> P[Engine primary<br/>per shard]
+    K -- orders --> S[Engine standby<br/>per shard]
+    P -- "one transaction:<br/>outputs + checkpoint + offset" --> K
+    K -- "exec-reports<br/>read_committed" --> G
+    K -- "exec-reports<br/>(checkpoints)" --> S
+    K -- exec-reports --> RS
+    K -- "md-updates, exec-reports" --> MD[Market data service<br/>books, fills, feed]
+    MD -- ITCH-style feed --> C[C++ feed handler]
+    PG[(Postgres<br/>leases, ownership, sinks)] --- P
+    PG --- S
+    PG --- G
+    PG --- RS
+    PG --- MD
+    V[Verifier] -. after each run .-> K
+```
+
+**How an order flows:**
+1. A client order goes through a gateway's inline risk check.
+2. The gateway publishes it to the `orders` partition of its symbol's shard. That partition's offset is the order's official sequence number.
+3. Each shard's primary and standby both consume the partition and run the same deterministic matching.
+4. Only the primary publishes. In one Kafka transaction it writes the batch's exec reports and market data updates, a hash-chain checkpoint, and the input offset it consumed.
+5. Gateways, the services and the standby read only committed records.
+6. The standby checks every checkpoint against its own chain, and keeps the outputs the primary hasn't committed yet, ready to publish them if it takes over.
+
+## Design decisions
+
+- **The log is the sequencer.**
+  - The `orders` partition offset orders all input to a shard, and the matching engine is a pure function of that input. Any node can replay the log and reach the same state.
+  - This is what lets the standby, the golden model and the verifier check the primary.
+- **Fencing by Kafka transactional epochs, a lease by the database clock.**
+  - A Postgres lease, judged by the database's clock rather than the nodes' clocks, picks the primary.
+  - Only the lease holder creates the transactional producer. Its `initTransactions()` bumps the epoch, so a paused or partitioned old primary (a zombie) can no longer commit anything.
+  - Scenario 2 pauses a primary past its lease on purpose, and the verifier proves nothing it tried to write reached a client.
+- **Outputs, checkpoint and consumed offset in one transaction.**
+  - Consumers read committed records only, so a batch is visible completely or not at all.
+  - A new primary resumes from the last committed offset. Nothing is lost or emitted twice.
+- **An independent golden model.**
+  - A second engine, written from the spec with flat lists and linear scans, shares no code with the real one.
+  - Every chain checkpoint any primary committed is compared with it.
+  - At the end of the day, book digests must match across the golden model, every engine node, and both books of a separate C++ feed handler that rebuilds them from the market data feed.
+- **Exactly-once from the client's view.**
+  - Duplicates are caught by per-session high-water marks, so the state is O(sessions × shards), not O(orders).
+  - Clients resume from a per-shard offset vector, kept fresh by watermarks, on any gateway.
+- **Risk inline, exposure counted at send time.**
+  - Checks run in memory in the gateway, so latency measures the exchange, not an extra hop.
+  - Exposure is added when an order is accepted, before Kafka sees it, so a burst cannot overshoot a limit.
+  - One gateway owns an account at a time, through a Postgres lease.
+- **Batching is the throughput knob.**
+  - A Kafka transaction with `acks=all` costs tens of milliseconds, whatever its size, so the engine commits batches.
+  - Small batches cannot keep up with the open (see the batch-size table below).
+- **Static sharding.** A fixed symbol-to-shard table keeps routing trivial and deterministic. The cost is skew (see the known limits).
+- **Ephemeral benchmark clusters.**
+  - Each EKS run creates its own cluster with Terraform, runs everything from a load generator inside it, and destroys it in the same GitHub Actions run.
+  - GitHub's OIDC token replaces static AWS keys, and a nightly sweeper removes anything left behind.
+
+## Risk overshoot bound
+
+In steady state, overshoot is **zero**, because every accepted order counts against the limits before the next check.
+
+The only window is an account handover between gateways:
+1. The old gateway stops accepting orders once it can no longer renew ownership.
+2. The new gateway takes over only after the old ownership row has expired.
+3. It rebuilds the account from the risk service's snapshot plus the `exec-reports` log.
+
+Orders the old gateway accepted in its last moments may not reach the engine's output until after that rebuild. The new owner cannot count them yet. There are at most `maxOpenOrders` of them, each within `maxNotional`. So the overshoot is bounded by **max open orders × max order notional** for that account. The window closes as soon as those orders' acks appear in `exec-reports`, where the new owner counts them.
+
+## Known limits
+
+- **Postgres is needed to keep trading.**
+  - Leases and account ownership live in Postgres. If it goes away, primaries cannot renew and gateways drop accounts they cannot confirm owning, so trading halts safely: nothing is lost, and everything resumes when Postgres returns.
+  - A 30 s outage halts trading for about 35 s (scenario 12). A production version would need a replicated database, or Kafka- or Kubernetes-based leases.
+- **Static sharding and skew.**
+  - A few symbols carry most of the open's activity. On EKS one shard received 74% of the events with 2 shards, 63% with 4 and 51% with 8.
+  - So throughput tops out near 7,300 orders/s whatever the shard count, and a hot symbol can never be split.
+  - Changing the shard count means a new run with new topics.
+- **Latency is set by Kafka transactions.**
+  - Client-observed p50 is 60–170 ms, because orders wait for the batch commit.
+  - The plan expected milliseconds. The measured cost is about 25–45 ms per transaction on EKS, with the rest spent queueing at the open.
+  - Pipelined commits (matching the next batch while the last one commits) passed every chaos check but did not give a consistent gain on EKS.
+- **Failover time is the lease TTL.** A shorter lease fails over faster but risks needless failovers during long pauses. Long EndOfDay transactions already renew the lease as they go for this reason.
+- **One availability zone on EKS.** This avoids cross-zone transfer charges and latency, but a zone outage takes the exchange down.
+- **Replay fidelity.** Replaying ITCH as client orders reproduces 90% of the real executed volume. 0.64% of events are cancels for orders already gone here.
+
 ## Status
 
 | Milestone | State |
@@ -20,9 +122,48 @@ The full design and the week-by-week workplan are in [`docs/plan.md`](docs/plan.
 | Week 3: hot standby, Postgres lease, Kafka fencing, promotion protocol, resend, verifier, chaos harness | Done; 30/30 chaos runs pass |
 | Week 4: snapshots, Postgres sinks, risk library and service, market data, account ownership, all 12 chaos scenarios | Done; 120/120 chaos runs pass, 92 tests |
 | Week 5: C++ feed handler (check 7), Grafana, latency breakdown, local benchmarks, Helm and kind | Done; 120/120 chaos runs on Compose and 14/14 on kind, all with check 7; 97 tests + 17 C++ checks |
-| Week 6: AWS benchmark and final write-up | In progress: EKS Terraform, benchmark workflow and in-cluster harness built and rehearsed on kind; pipelined commits passed 20/20 chaos runs on Compose; the EKS run is next |
+| Week 6: AWS benchmark and final write-up | Done; EKS benchmark measured, 26/26 chaos runs and 18/18 failover runs on EKS; pipelined commits 20/20 on Compose; about $7 per run |
 
-## Chaos results (Week 5)
+## AWS EKS results (Week 6)
+
+Two GitHub Actions runs on a dedicated EKS cluster in one availability zone:
+- 3 × m7i.xlarge for Kafka,
+- 4 × c7i.2xlarge for the engines (a shard's primary and standby never share a node),
+- 2 × c7i.xlarge for gateways and services,
+- 1 × c7i.2xlarge for the load generator.
+
+The load is the 40 most active symbols from the open, replayed open loop from inside the cluster, with each point starting from empty topics and tables. Details and every point: [`bench/results/2026-12-07-eks/`](bench/results/2026-12-07-eks/README.md).
+
+**Throughput and shard scaling:** the highest offered rate with p99 under 250 ms and every order answered.
+
+| Shards | Serial commits | Pipelined commits |
+|---|---|---|
+| 1 | none (p99 258 ms at 5,624/s) | none (p99 260 ms at 5,624/s) |
+| 2 | 7,316/s, p99 84 ms | 7,316/s, p99 131 ms |
+| 4 | 7,316/s, p99 231 ms | 5,624/s, p99 209 ms |
+| 8 | 5,624/s, p99 155 ms | 7,316/s, p99 168 ms |
+
+At 11,613/s nothing stayed under the limit; the closest was 8 shards with pipelined commits, at p99 339 ms. The flat scaling is shard skew (see the known limits).
+
+**Failover by lease TTL** (scenarios 1 and 10, 3 runs each, all passed, no order unanswered):
+
+| Lease | SIGKILL the primary (median, range) | Lagging standby, then SIGKILL (median, range) |
+|---|---|---|
+| 2 s | 2.51 s (2.35–3.33) | 2.39 s (2.16–3.09) |
+| 5 s | 5.35 s (5.04–5.72) | 5.60 s (5.15–7.33) |
+| 10 s | 10.26 s (9.89–11.13) | 10.24 s (10.22–11.10) |
+
+**Batch-size trade-off** at 11,613 orders/s on 2 shards:
+
+| Batch cap | p50 | p99 | Events per transaction |
+|---|---|---|---|
+| 16 | 4–7 minutes (falls behind) | 5.7–7.6 minutes | 16 |
+| 128 | 1.6 minutes (falls behind) | 3.3–3.8 minutes | about 120 |
+| 1,024 | 126–130 ms | 2.03–2.30 s | about 320 |
+
+**Chaos suite:** all 13 scenarios passed in both runs, with the 3 s lease. Primary failures (scenarios 1, 2, 3 and 10) failed over in 2.9–4.7 s, and the 30 s Postgres outage recovered in about 35 s.
+
+## Chaos results (Week 5, Docker Compose)
 
 Every run uses a fresh stack:
 - 3 Kafka 4.2.1 brokers,
@@ -80,7 +221,7 @@ Local benchmarks on the same laptop stack, one run per configuration ([`bench/re
 | 1024 | **181 ms** | 7.67 s | 13.5 s |
 | 2048 | 551 ms | 8.00 s | 9.40 s |
 
-The per-stage breakdown, taken from timestamps the gateway and engine put in Kafka headers, shows where the time goes. Matching and routing take milliseconds. Almost all the latency is orders waiting for the engine to poll them, because the engine loop is serial: it blocks on each transaction commit before polling again. Overlapping matching with the previous commit is the next step.
+The per-stage breakdown, taken from timestamps the gateway and engine put in Kafka headers, shows where the time goes. Matching and routing take milliseconds. Almost all the latency is orders waiting for the engine to poll them, because the engine loop is serial: it blocks on each transaction commit before polling again. Week 6 added pipelined commits, which overlap matching with the previous commit; on EKS they gave no consistent gain (above).
 
 **Cold restart:** 0.45 s from a snapshot vs 0.61 s for a full replay of 228,105 events (about 370,000 events/s).
 

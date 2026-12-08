@@ -9,6 +9,9 @@ Sections, each only if its data is there:
 - the batch-size trade-off,
 - failover time per lease TTL (scenarios 1 and 10),
 - chaos results per scenario.
+
+Results merged from several runs carry a runId on every line; tables that then hold more than
+one run get a Run column.
 """
 import json
 import statistics
@@ -18,6 +21,13 @@ from pathlib import Path
 
 def lines(p: Path):
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
+
+
+def runs(pts):
+    """The Run column's header and cell, if the points come from more than one run."""
+    if len({p.get("runId") for p in pts}) < 2:
+        return "", "", lambda p: ""
+    return " Run |", "---|", lambda p: f" {p.get('runId', '')} |"
 
 
 def ms(v):
@@ -50,14 +60,15 @@ def sweep(root: Path, limit_ms: float):
         print(f"| {shards} | {mode} | {b['offeredPerSec']:,}/s ({float(b['speed']):g}×) | {ms(b.get('p50Ms'))} | "
               f"{ms(b.get('p99Ms'))} | {ms(b.get('p999Ms'))} | {ms(b.get('sendLagP99Ms'))} |")
     print("\nEvery point:\n")
-    print("| Shards | Commits | Speed | Offered | p50 | p99 | p99.9 | Unanswered | Events per shard | Avg commit |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    rh, rs, rc = runs(pts)
+    print(f"| Shards | Commits | Speed | Offered | p50 | p99 | p99.9 | Unanswered | Events per shard | Avg commit |{rh}")
+    print(f"|---|---|---|---|---|---|---|---|---|---|{rs}")
     for p in sorted(pts, key=lambda p: (p.get("pipelineCommits", "false"), int(p["shards"]), float(p["speed"]))):
         ev = " / ".join(f"{s['events']:,}" for s in p.get("shardStats", []))
         cm = " / ".join(ms(s["avgCommitMs"]) for s in p.get("shardStats", []))
         mode = "pipelined" if p.get("pipelineCommits") == "true" else "serial"
         print(f"| {p['shards']} | {mode} | {float(p['speed']):g}× | {p['offeredPerSec']:,}/s | {ms(p.get('p50Ms'))} | "
-              f"{ms(p.get('p99Ms'))} | {ms(p.get('p999Ms'))} | {p.get('noResponse')} | {ev} | {cm} |")
+              f"{ms(p.get('p99Ms'))} | {ms(p.get('p999Ms'))} | {p.get('noResponse')} | {ev} | {cm} |{rc(p)}")
     print()
 
 
@@ -66,14 +77,15 @@ def batch(root: Path):
     if not pts:
         return
     print("## Batch-size trade-off\n")
-    print("| Batch cap | Shards | Speed | Offered | p50 | p99 | p99.9 | Transactions | Events per transaction |")
-    print("|---|---|---|---|---|---|---|---|---|")
-    for p in sorted(pts, key=lambda p: int(p["batchCap"])):
+    rh, rs, rc = runs(pts)
+    print(f"| Batch cap | Shards | Speed | Offered | p50 | p99 | p99.9 | Transactions | Events per transaction |{rh}")
+    print(f"|---|---|---|---|---|---|---|---|---|{rs}")
+    for p in sorted(pts, key=lambda p: (int(p["batchCap"]), p.get("runId", ""))):
         txns = sum(s["txns"] for s in p.get("shardStats", []))
         events = sum(s["events"] for s in p.get("shardStats", []))
         per = f"{events / txns:.0f}" if txns else ""
         print(f"| {p['batchCap']} | {p['shards']} | {float(p['speed']):g}× | {p['offeredPerSec']:,}/s | {ms(p.get('p50Ms'))} | "
-              f"{ms(p.get('p99Ms'))} | {ms(p.get('p999Ms'))} | {txns:,} | {per} |")
+              f"{ms(p.get('p99Ms'))} | {ms(p.get('p999Ms'))} | {txns:,} | {per} |{rc(p)}")
     print()
 
 
@@ -103,12 +115,13 @@ def chaos(root: Path):
     if not files:
         return
     print("## Chaos suite\n")
-    print("| Scenario | Variant | Result | Failover |")
-    print("|---|---|---|---|")
+    rh, rs, rc = runs([p for f in files for p in lines(f)])
+    print(f"| Scenario | Variant | Result | Failover |{rh}")
+    print(f"|---|---|---|---|{rs}")
     for f in files:
         for p in lines(f):
             fo = f"{p['failoverMs'] / 1000:.2f} s" if p.get("failoverMs", -1) > 0 else ""
-            print(f"| {p['scenario']} | {p['variant']} | {p['verify']} | {fo} |")
+            print(f"| {p['scenario']} | {p['variant']} | {p['verify']} | {fo} |{rc(p)}")
     print()
 
 

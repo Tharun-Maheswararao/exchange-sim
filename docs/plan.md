@@ -691,11 +691,11 @@ The rest of the plan depends on these documents, so this week is required.
 - [x] Terraform for EKS: node groups, remote state with locking, OIDC role, tags, budget alert. *Remote state uses S3's native locking (no DynamoDB table). Nodes run in one availability zone: no cross-zone transfer charges, at the cost of zone-outage tolerance. The bootstrap stack is applied.*
 - [x] GitHub Actions benchmark workflow with ordered teardown and the nightly sweeper. *The load generator, verifier, C++ feed handler and chaos harness run inside the cluster (`deploy/helm/exsim-tools`), with faults injected through a privileged chaos agent per node. The whole path was rehearsed on kind first.*
 - [x] Pipelined commits (moved here from Week 5): commit batch N on a separate thread while matching batch N+1. *Behind a flag, off by default. Scenarios 1, 2, 3 and 10 passed 5/5 each on Compose with it on; the EKS sweep compares both modes.*
-- [ ] Benchmark run: throughput sweep, shard scaling, batch-size chart, failover at leases of 2 s, 5 s and 10 s, final chaos runs
-- [ ] README: architecture diagram, design decisions, results tables, the overshoot bound, known limits (Postgres halt, static sharding)
-- [ ] Fill in the resume bullets with measured numbers
+- [x] Benchmark run: throughput sweep, shard scaling, batch-size chart, failover at leases of 2 s, 5 s and 10 s, final chaos runs *(two runs on 7–8 Dec, merged in `bench/results/2026-12-07-eks/`: the first lost its failover step to a spot reclaim of the load generator, now on-demand; about $7 each)*
+- [x] README: architecture diagram, design decisions, results tables, the overshoot bound, known limits (Postgres halt, static sharding)
+- [x] Fill in the resume bullets with measured numbers
 
-**Exit:** numbers measured, cluster destroyed, cost recorded, README final.
+**Exit:** numbers measured, cluster destroyed, cost recorded, README final. **Met on 8 Dec:** 26/26 chaos runs and 18/18 failover runs on EKS; about 7,300 orders/s at p99 84 ms; failover median 2.5 s at a 2 s lease; both clusters destroyed by the workflow.
 
 ## 19. Risks and cut order
 
@@ -719,8 +719,8 @@ The rest of the plan depends on these documents, so this week is required.
 
 ## 20. Resume bullets
 
-Fill these in only after measuring.
+Measured (Week 6 EKS run unless stated):
 
-- "Built a sharded exchange in Java (Netty, Kafka) matching [X] orders/s at [Y] ms client-observed p99 across [N] deterministic matching engines, each run as a primary with a hot standby fenced by Kafka transactional producer epochs; failover in [Z] s at a [L] s lease"
-- "Proved zero lost orders and zero duplicate fills across [N] randomized chaos runs (killed and paused zombie primaries, network partitions, broker restarts, gateway crashes) with a verifier that checks every primary checkpoint against an independent golden model, plus a four-way book digest match including my C++ ITCH feed handler"
-- "Replayed a full Nasdaq ITCH day as client order flow, reproducing [P]% of executed volume for [S] symbols; deployed on Docker and Kubernetes (Strimzi, Prometheus, Grafana) [and on EKS via Terraform and GitHub Actions at $[C] per run]"
+- "Built a sharded exchange in Java (Netty, Kafka) matching 7,300 orders/s at 84 ms client-observed p99 on AWS EKS, with up to 8 deterministic matching-engine shards, each run as a primary with a hot standby fenced by Kafka transactional producer epochs; failover in 2.5 s at a 2 s lease"
+- "Proved zero lost orders and zero duplicate fills across 348 randomized chaos runs (killed and paused zombie primaries, network partitions, broker restarts, gateway crashes, a Postgres outage) with a verifier that checks every primary checkpoint against an independent golden model, plus a four-way book digest match including my C++ ITCH feed handler"
+- "Replayed Nasdaq ITCH as client order flow, reproducing 90% of executed volume for 10 symbols; deployed on Docker and Kubernetes (Strimzi, Prometheus, Grafana) and on EKS via Terraform and GitHub Actions at about $7 per run"

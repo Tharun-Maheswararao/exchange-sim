@@ -1,0 +1,2 @@
+{"runId": "47904361218", "scenario": "12", "target": "eks", "shards": 2, "leaseMs": 3000, "run": 1, "shard": 0, "victim": "postgres", "variant": "postgres-outage-30s", "faultDelaySec": 37, "failoverMs": 34881, "noResponse": 0, "verify": "pass"}
+{"runId": "47939341941", "scenario": "12", "target": "eks", "shards": 2, "leaseMs": 3000, "run": 1, "shard": 0, "victim": "postgres", "variant": "postgres-outage-30s", "faultDelaySec": 26, "failoverMs": 35032, "noResponse": 0, "verify": "pass"}

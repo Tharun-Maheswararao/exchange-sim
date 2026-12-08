@@ -1,0 +1,100 @@
+COMPUTED VALUES:
+antiAffinity: required
+engine:
+  batchMaxRecords: 2048
+  javaOpts: -Xms2g -Xmx2g -XX:+UseZGC -XX:+AlwaysPreTouch
+  leaseTtlMs: 3000
+  pipelineCommits: false
+  resources:
+    requests:
+      cpu: 1750m
+      memory: 3Gi
+  snapshotEveryEvents: 50000
+  snapshotIntervalMs: 30000
+  snapshotStorage: 5Gi
+  statusNodePortBase: 30901
+gateway:
+  clientNodePortBase: 30701
+  javaOpts: -Xms1g -Xmx1g -XX:+UseZGC -XX:+AlwaysPreTouch
+  metricsNodePortBase: 30921
+  ownershipTtlMs: 3000
+  replicas: 2
+  resources:
+    requests:
+      cpu: 1500m
+      memory: 1536Mi
+images:
+  engine: exsim/engine-node
+  gateway: exsim/gateway
+  mdQueryService: exsim/md-query-service
+  pullPolicy: IfNotPresent
+  registry: <account>.dkr.ecr.us-east-1.amazonaws.com
+  riskService: exsim/risk-service
+  tag: 6a75aa5683fa51883d78470ba9a299cb2bd1214c
+kafka:
+  external:
+    bootstrapNodePort: 31092
+    brokerNodePortBase: 31093
+    enabled: false
+  heap: 4g
+  name: exsim
+  replicas: 3
+  resources:
+    requests:
+      cpu: "3"
+      memory: 10Gi
+  storage: 100Gi
+  topicOperator:
+    heap: 256m
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+  version: 4.2.1
+mdQueryService:
+  feedNodePort: 30710
+  javaOpts: -Xmx512m -XX:+UseSerialGC
+  nodePort: 30812
+  resources:
+    requests:
+      cpu: 300m
+      memory: 768Mi
+placement:
+  edge:
+    nodeSelector:
+      exsim/role: edge
+  engine:
+    nodeSelector:
+      exsim/role: engine
+    tolerations:
+    - effect: NoSchedule
+      key: exsim/role
+      operator: Equal
+      value: engine
+  kafka:
+    nodeSelector:
+      exsim/role: kafka
+    tolerations:
+    - effect: NoSchedule
+      key: exsim/role
+      operator: Equal
+      value: kafka
+postgres:
+  image: postgres:17
+  nodePort: 30432
+  password: exsim-dev-only
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+  storage: 20Gi
+riskService:
+  javaOpts: -Xmx512m -XX:+UseSerialGC
+  nodePort: 30811
+  resources:
+    requests:
+      cpu: 300m
+      memory: 768Mi
+serviceType: ClusterIP
+shards: 8
+storageClass: gp3-exsim

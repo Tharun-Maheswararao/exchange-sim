@@ -1,0 +1,2 @@
+{"runId": "47904361218", "scenario": "6", "target": "eks", "shards": 2, "leaseMs": 3000, "run": 1, "shard": 1, "victim": "gateway-0", "variant": "gateway-sigkill-clients-move", "faultDelaySec": 23, "failoverMs": -1, "noResponse": 0, "verify": "pass"}
+{"runId": "47939341941", "scenario": "6", "target": "eks", "shards": 2, "leaseMs": 3000, "run": 1, "shard": 1, "victim": "gateway-1", "variant": "gateway-sigkill-clients-move", "faultDelaySec": 22, "failoverMs": -1, "noResponse": 0, "verify": "pass"}
