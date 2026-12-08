@@ -25,25 +25,27 @@ The full design and the week-by-week workplan are in [`docs/plan.md`](docs/plan.
 ## Architecture
 
 ```mermaid
-flowchart LR
-    R[Replayer<br/>ITCH as client orders] -- binary TCP --> G[Gateways ×2<br/>sessions, resume,<br/>inline risk]
-    G -- "orders<br/>partition = shard" --> K[(Kafka<br/>3 brokers, RF 3)]
-    RS[Risk service<br/>limits, kill switch] -- "risk-limits, control" --> K
-    K -- orders --> P[Engine primary<br/>per shard]
-    K -- orders --> S[Engine standby<br/>per shard]
-    P -- "one transaction:<br/>outputs + checkpoint + offset" --> K
-    K -- "exec-reports<br/>read_committed" --> G
-    K -- "exec-reports<br/>(checkpoints)" --> S
-    K -- exec-reports --> RS
-    K -- "md-updates, exec-reports" --> MD[Market data service<br/>books, fills, feed]
-    MD -- ITCH-style feed --> C[C++ feed handler]
-    PG[(Postgres<br/>leases, ownership, sinks)] --- P
-    PG --- S
-    PG --- G
-    PG --- RS
-    PG --- MD
-    V[Verifier] -. after each run .-> K
+flowchart TB
+    R["Replayer<br/>ITCH day as client orders"] -- "binary TCP" --> G["Gateways ×2<br/>sessions, resume, inline risk"]
+    RS["Risk service<br/>limits, kill switch"] -- "limits (risk-limits topic)" --> G
+    G -- "orders, partition = shard" --> ORD[("Kafka: orders")]
+    RS -- "MassCancel, Halt, EndOfDay" --> ORD
+    subgraph SH["each shard"]
+        direction LR
+        P["Engine primary"]
+        S["Engine hot standby"]
+    end
+    ORD --> P
+    ORD --> S
+    P -- "one transaction:<br/>outputs + checkpoint + offset" --> OUT[("Kafka: exec-reports, md-updates<br/>read_committed")]
+    OUT -. "checkpoints" .-> S
+    OUT -. "exec reports" .-> G
+    OUT -. "fills" .-> RS
+    OUT --> MD["Market data service<br/>books, fills, ITCH-style feed"]
+    MD -- "feed" --> C["C++ feed handler<br/>rebuilt books"]
 ```
+
+Dotted lines carry committed output back to its readers. Not drawn: Postgres, which holds the engine leases, gateway account ownership and the risk and fills sinks, and the verifier, which checks every run afterwards against Kafka, Postgres, the client logs and the golden model.
 
 **How an order flows:**
 1. A client order goes through a gateway's inline risk check.
