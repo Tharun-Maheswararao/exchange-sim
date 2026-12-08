@@ -9,9 +9,11 @@ name: bench-eks
 
 on:
   workflow_dispatch:
+    # "none" skips a part. An empty value does not: GitHub replaces it with the default
+    # (gh workflow run -f batch_caps="" runs the default batch caps).
     inputs:
       sweep_shards:
-        description: "Shard counts for the throughput sweep (empty: skip)"
+        description: "Shard counts for the throughput sweep (none: skip)"
         default: "1 2 4 8"
       sweep_speeds:
         description: "Replay speeds, raised until p99 passes the limit"
@@ -20,13 +22,13 @@ on:
         description: "engine.pipelineCommits values the sweep compares"
         default: "false true"
       batch_caps:
-        description: "Batch caps for the trade-off chart (empty: skip)"
+        description: "Batch caps for the trade-off chart (none: skip)"
         default: "16 128 1024"
       failover_leases:
-        description: "Lease TTLs in ms for the failover runs (empty: skip)"
+        description: "Lease TTLs in ms for the failover runs (none: skip)"
         default: "2000 5000 10000"
       chaos_scenarios:
-        description: "Chaos scenarios, one run each (empty: skip)"
+        description: "Chaos scenarios, one run each (none: skip)"
         default: "baseline 1 2 3 4 5 6 7 8 9 10 11 12"
 
 permissions:
@@ -107,15 +109,15 @@ jobs:
       - run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER"
 
       - name: Throughput and shard scaling
-        if: inputs.sweep_shards != ''
+        if: inputs.sweep_shards != '' && inputs.sweep_shards != 'none'
         run: |
           deploy/eks/in-pod.sh sweep env PIPELINE="${{ inputs.sweep_pipeline }}" \
             bench/k8s-bench.sh sweep "${{ inputs.sweep_shards }}" "${{ inputs.sweep_speeds }}"
       - name: Batch-size trade-off
-        if: ${{ !cancelled() && inputs.batch_caps != '' }}
+        if: ${{ !cancelled() && inputs.batch_caps != '' && inputs.batch_caps != 'none' }}
         run: deploy/eks/in-pod.sh batch bench/k8s-bench.sh batch "${{ inputs.batch_caps }}" 4
       - name: Failover at several lease TTLs
-        if: ${{ !cancelled() && inputs.failover_leases != '' }}
+        if: ${{ !cancelled() && inputs.failover_leases != '' && inputs.failover_leases != 'none' }}
         run: deploy/eks/in-pod.sh failover bench/k8s-bench.sh failover "${{ inputs.failover_leases }}" 3
 
       - name: Collect the results
@@ -127,7 +129,7 @@ jobs:
 
   chaos:
     needs: [up, bench]
-    if: ${{ always() && needs.up.result == 'success' && inputs.chaos_scenarios != '' }}
+    if: ${{ always() && needs.up.result == 'success' && inputs.chaos_scenarios != '' && inputs.chaos_scenarios != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:

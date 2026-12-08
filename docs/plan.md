@@ -563,7 +563,7 @@ Each scenario is reported as N passes out of N runs, with at least 10 runs.
 - **Savings:**
   - Kafka in the cluster via Strimzi rather than MSK.
   - Public subnets with tight security groups, so no NAT Gateway.
-  - Spot instances for load generators.
+  - ~~Spot instances for load generators.~~ *Dropped after the first EKS run: a spot reclaim restarted the load generator mid-step and lost the failover benchmark, which cost more than spot saves. Every node group is on-demand.*
   - Check current regional prices before quoting a cost.
 
 ### Repository layout

@@ -73,7 +73,7 @@ Both clusters were destroyed by the workflow, which checked that no volume tagge
 
 ## Known gaps
 
-- **Missing node list in the environment record:** the load generator's service account may not list nodes, so `kubectl get nodes` failed. The instance types above come from the Terraform configuration.
+- **Missing node list in the environment record:** the load generator's service account may not list nodes, so `kubectl get nodes` failed. The instance types above come from the Terraform configuration. Later runs can list them: the exsim-tools chart now grants that read-only permission.
 - **Gaps in the sweep:**
   - 1 shard never got under the limit, so it has no "highest rate" row.
   - 4 shards with serial commits stopped at 4× (p99 515 ms).

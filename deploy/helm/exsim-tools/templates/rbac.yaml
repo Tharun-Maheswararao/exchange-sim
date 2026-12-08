@@ -54,4 +54,23 @@ metadata:
 subjects:
   - {kind: ServiceAccount, name: loadgen, namespace: {{ .Release.Namespace }}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: loadgen-agent-exec}
+---
+# Read-only, cluster-wide: list the nodes, so every benchmark records the instance types
+# it ran on (bench/k8s-bench.sh writes them to environment.txt).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: exsim-tools-loadgen-nodes
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: exsim-tools-loadgen-nodes
+subjects:
+  - {kind: ServiceAccount, name: loadgen, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: exsim-tools-loadgen-nodes}
 {{- end }}

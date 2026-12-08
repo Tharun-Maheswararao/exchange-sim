@@ -86,7 +86,13 @@ terraform -chdir=deploy/eks/terraform/bootstrap apply -var activate_cost_tags=tr
 gh workflow run bench-eks.yml
 ```
 
-You can also start it from the Actions tab, where the inputs pick which parts run: the sweep's shard counts and speeds, the batch caps, the lease TTLs and the chaos scenarios. The jobs run in this order:
+You can also start it from the Actions tab, where the inputs pick which parts run: the sweep's shard counts and speeds, the batch caps, the lease TTLs and the chaos scenarios. To skip a part, pass `none`. An empty value does not skip it: GitHub replaces it with the default. For example, only the 8-shard sweep:
+
+```bash
+gh workflow run bench-eks.yml -f sweep_shards=8 -f sweep_pipeline=false -f batch_caps=none -f failover_leases=none -f chaos_scenarios=none
+```
+
+The jobs run in this order:
 
 1. **up:** builds and pushes the images, runs `terraform apply`, installs Strimzi and exsim-tools.
 2. **bench:** runs these from the loadgen pod (`bench/k8s-bench.sh`):
